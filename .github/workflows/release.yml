@@ -39,8 +39,9 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
+          # macos-15 为 arm64；x86_64-apple-darwin 在同一 runner 上交叉编译
           - target: x86_64-apple-darwin
-            os: macos-15-intel
+            os: macos-15
           - target: aarch64-apple-darwin
             os: macos-15
           - target: x86_64-pc-windows-msvc
