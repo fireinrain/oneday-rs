@@ -1,0 +1,47 @@
+{
+  "GET /api/xuanxue/industries": {
+    "status": "VERIFIED",
+    "test": "冒烟 115 项总表 / wx=火 39 项 / 非法 wx 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/xuanxue/calendar": {
+    "status": "VERIFIED",
+    "test": "冒烟 2026-09-24 全字段；非法/缺日期 422；oracle HTTP 对拍 0 差异",
+    "note": "与 lunar_python oracle 对拍 8 组干支/建除"
+  },
+  "GET /api/xuanxue/calendar/month": {
+    "status": "VERIFIED",
+    "test": "冒烟 2026-12 → 31 天，2026-12-24 与 oracle 完全一致；非法 month 422；oracle HTTP 对拍：合法 month=202612 0 差异；非法 month=2026-12 源返回 500，Rust 返回 422（Q-011）",
+    "note": ""
+  },
+  "GET /api/xuanxue/stock/{date}": {
+    "status": "VERIFIED",
+    "test": "冒烟 20261204 共 36 只；wx=火 18；无池 404；000066 量比 1.71/5日涨幅 21.53 与手工核算一致；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/xuanxue/daily": {
+    "status": "VERIFIED",
+    "test": "冒烟 20261204 与 Python oracle 全字段一致；无池 404；非法日期 422；oracle HTTP 对拍 0 差异",
+    "note": "与 Python daily_signal 输出逐字段对拍通过"
+  },
+  "GET /api/xuanxue/daily/{date}": {
+    "status": "VERIFIED",
+    "test": "冒烟 20261204 与 Python oracle 全字段一致；无池 404；非法日期 422；oracle HTTP 对拍 0 差异",
+    "note": "与 Python daily_signal 输出逐字段对拍通过"
+  },
+  "GET /api/xuanxue/backtest": {
+    "status": "VERIFIED",
+    "test": "冒烟 days=3 end=20261204 三日回测行；days=0 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/xuanxue/predict": {
+    "status": "VERIFIED",
+    "test": "Python oracle 全字段对拍 4 日期（20261204/20261103/20260924/20260615）0 差异；cargo test xuanxue；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/xuanxue/settle": {
+    "status": "VERIFIED",
+    "test": "Python oracle 全字段对拍 4 日期 0 差异（含 hits/hit_rate/每行开高低收涨幅）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  }
+}

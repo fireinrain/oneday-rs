@@ -1,0 +1,102 @@
+{
+  "GET /api/nt/groups": {
+    "status": "VERIFIED",
+    "test": "冒烟 真实库 5 个分组（全部 2650 / 核心 269 / 社保 1143 / 养老 462 / 产业 94）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/statuses": {
+    "status": "VERIFIED",
+    "test": "冒烟 深套/盈利/被套/高利；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/confidence-levels": {
+    "status": "VERIFIED",
+    "test": "冒烟 A0/B1498/C1152/D0；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/latest-date": {
+    "status": "VERIFIED",
+    "test": "冒烟 2026-12-05 02:01:15；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/overview": {
+    "status": "VERIFIED",
+    "test": "冒烟 全量/分组/状态/置信过滤；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/rank": {
+    "status": "VERIFIED",
+    "test": "冒烟 真实库 limit=2 / sort_by=avg_profit_pct / 非法参数 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/history": {
+    "status": "VERIFIED",
+    "test": "冒烟 000001/中国证券金融 6 期历史；缺参数 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/holder-portfolio": {
+    "status": "VERIFIED",
+    "test": "冒烟 中国证券金融 108 只、市值 4830.68 亿、收益率 12.46%；缺 holder 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/positions": {
+    "status": "VERIFIED",
+    "test": "冒烟 2650 行分页 / 搜索 30 行 / 机构+升序 8 行 / page_size 非法 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/detail/{ts_code}": {
+    "status": "VERIFIED",
+    "test": "冒烟 000001：持仓 1、基本面 13 字段、K线 770、历史成本 0；未知代码空结构；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/detail/{ts_code}/history-costs": {
+    "status": "VERIFIED",
+    "test": "冒烟 000001 返回空数组；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/repair-status": {
+    "status": "VERIFIED",
+    "test": "冒烟 total=1534 need_repair=1534 hist=0 rate=0.0；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/report-monitor": {
+    "status": "VERIFIED",
+    "test": "冒烟 最新财报期/公告日 + is_report_day；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/nt/sync": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（NATIONALTM_MOCK=true，小库 3 只 stock_list）：POST 返回 {job_id:\"nt1\",status:\"running\"}；GET sync-status/nt1 → done，result {date,target_codes:3,nt_hit:3,kline_ok:3,fund_ok:3} 与 Python 完全一致；重复提交 reused=true 文案一致",
+    "note": "live 上游 push2his/clist 在本机网络不可达，按源实现"
+  },
+  "POST /api/nt/sync-incremental": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（NATIONALTM_MOCK=true，小库）：任务 nt2 done，result {date,kline_ok:3,fund_ok:3,total_codes:3} 与 Python 完全一致",
+    "note": ""
+  },
+  "GET /api/nt/sync-status/{job_id}": {
+    "status": "VERIFIED",
+    "test": "未知任务返回 {\"status\":\"not_found\"}；运行中/完成/错误状态字段与源一致（error/result/finished_at/kind/mode/started_at/status）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/nt/sync-test-data": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库）：返回 {date,mode:\"test\",stock_count:15,kline_rows:11745,fund_rows:15} 两边一致；shareholder_rows 为随机值（区间 [120,480] 且为 10 的倍数，Python 260 / Rust 250），已忽略",
+    "note": "随机合成数据，不能逐值比较 shareholder_rows"
+  },
+  "POST /api/nt/history-trace": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库 + 真实东财历史股东 API）：POST mode=incremental → job done，result {status:\"done\",processed:0,mode:\"incremental\",total_records:1} 与 Python 一致；detail/600000/history-costs 两边均为空数组（源实现存在字段名/日期格式不匹配导致 no-op，见 Q-015）",
+    "note": "源 bug 已复刻；如源修复需同步"
+  },
+  "POST /api/nt/repair": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库 + 真实东财历史股东 API）：job done，result {status:\"done\",fixed:0,targets:1} 与 Python 一致；history-costs 两边均为空数组（同 Q-015）",
+    "note": "源 bug 已复刻；如源修复需同步"
+  },
+  "POST /api/nt/reanalyze": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.run_analysis：结果 JSON 完全一致（analysis_rows=11719, confidence_dist B=9655/C=2055/D=9, latest_count=2650, total_rows=11719）；nt_positions_analysis 11719 行业务列 0 差异、nt_stock_basic 1557 行 0 差异",
+    "note": ""
+  }
+}

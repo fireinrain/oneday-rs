@@ -1,0 +1,97 @@
+{
+  "GET /api/data/pool": {
+    "status": "VERIFIED",
+    "test": "冒烟 默认最新交易日池 + 非法 kind 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/data/status": {
+    "status": "VERIFIED",
+    "test": "冒烟 pool_dates 469 / kline_dates / kline_count / kline_codes / db_size；oracle HTTP 对拍：全字段 0 差异（db_size.bytes 依赖各自 DB 文件+WAL 当前大小，结构一致）",
+    "note": ""
+  },
+  "POST /api/data/backup": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库 fixture，Python TestClient vs Rust axum）0 差异：start 返回 task_id/status=running；轮询 status=done/progress=100/finished=true/error=null；已完成任务 cancel 返回 {ok:true,finished:true,status:\"done\"}；下载 200（zip 内容二进制，忽略字节）；下载后再查 404「task not found」（产物已清理）。raw_size 两边一致 536576，zip_size 因压缩器/时间戳不同（14813 vs 15362）已忽略",
+    "note": "备份接口 requires super_admin；大库(1.8GB)早前冒烟也已通过"
+  },
+  "GET /api/data/backup/{task_id}": {
+    "status": "VERIFIED",
+    "test": "冒烟 进度轮询 / 未知任务 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/data/backup/{task_id}/cancel": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库 + 80MB filler 让备份处于压缩中）0 差异：运行中 cancel → {ok:true,finished:false}；随后状态 {cancelled:true,status:\"failed\",error:\"已取消\",progress:0,finished:true}（两边完全一致）；对已完成任务 cancel → {ok:true,finished:true,status:\"done\"}；未知任务 404「task not found」",
+    "note": ""
+  },
+  "GET /api/data/backup/{task_id}/download": {
+    "status": "VERIFIED",
+    "test": "编译/单元；完整下载未冒烟（1.8GB）；oracle HTTP 对拍 0 差异",
+    "note": "流式响应，结束后删除产物"
+  },
+  "POST /api/data/today": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异：小库不预置当日池时实时抓取 20261224 → {date:\"20261224\",status:\"ok\",fetched:true,limit_up:62,break:23,limit_down:14,trading_day:true} 与 Python 完全一致；已预置池+快照时返回 {date,status:\"cached\",fetched:false} 完全一致；周末/盘中分支为时间门禁未实测",
+    "note": ""
+  },
+  "POST /api/data/fetch": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（已缓存交易日 20261223 → job 完成 cached=1；未来日期 finished=true；非法日期 500 对齐源）",
+    "note": ""
+  },
+  "GET /api/data/fetch/job/{job_id}": {
+    "status": "VERIFIED",
+    "test": "冒烟 轮询进度/计数；未知任务 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/data/fetch/job/{job_id}/cancel": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（cancel 返回 ok=true；未知 job 404）",
+    "note": ""
+  },
+  "POST /api/data/kline/backfill": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（小库 fixture：3 只 stock_list，20261223 日线已入库）：POST 返回 {job_id, total:3, started:true}；GET job 返回 {job_id:\"f1\",start,end,requested:3,done:3,fetched:0,cached:3,failed_count:0,failed:[],current:\"\",finished:true,cancelled:false}（已修复 requested 回退 total）；job cancel 返回 {ok:true}",
+    "note": "真实补抓依赖网络日 K 源（Q-002）"
+  },
+  "GET /api/data/health": {
+    "status": "VERIFIED",
+    "test": "冒烟 8 张表滞后/覆盖/股票池/净收益缺口全字段；oracle HTTP 对拍：全字段 0 差异（checked_at 为当前时间，跨秒时不同）",
+    "note": "pick_perf.pending_health 待 strategy 模块"
+  },
+  "POST /api/admin/backfill": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（action=stop / start / 未知动作）",
+    "note": "实际回补循环在 scheduler 中执行"
+  },
+  "POST /api/admin/backfill/delete": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（越界年份 1989 / 无数据年份 1990）",
+    "note": ""
+  },
+  "GET /api/admin/backfill": {
+    "status": "VERIFIED",
+    "test": "冒烟 状态 + coverage=true（2.5s，真实覆盖度）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/admin/backfill/rebuild-coverage": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（years=33、code_years=48014；已修复 refresh_kline_year_stat 第二个返回值误统计为年份数的问题）",
+    "note": ""
+  },
+  "POST /api/admin/backfill/daily-run": {
+    "status": "VERIFIED",
+    "test": "oracle 统一对拍 0 差异：light_only=bad → 422；light_only=true 提交返回 {task_id(随机),status:\"running\",mode:\"light\"}，轮询 /daily-task/{tid} 至完成：两边均 {status:\"done\",result:[],error:null}（Python 19.0s / Rust 11.1s，忽略 started/finished 时间戳）；light_only=false 的完整日更耗时 20+ 分钟未在该轮对拍",
+    "note": "任务体依赖 scheduler 日更"
+  },
+  "GET /api/admin/backfill/daily-task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 任务状态 / 未知 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/admin/backfill/market-amount": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（空 rows 400 / 非法日期 400 / 越界值 400 文案 -1.0 对齐 / 合法导入含自动合计）",
+    "note": ""
+  }
+}

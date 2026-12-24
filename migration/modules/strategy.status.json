@@ -1,0 +1,67 @@
+{
+  "GET /api/strategies": {
+    "status": "VERIFIED",
+    "test": "oracle registry.STRATEGIES 0 差异（equal: True keys: 9）；HTTP 未登录 401 / 带令牌 200；oracle HTTP 对拍 0 差异",
+    "note": "本轮补上 pick:run 权限（对齐 main.py router 级依赖）"
+  },
+  "POST /api/pick": {
+    "status": "VERIFIED",
+    "test": "oracle 36 组（9 策略 × buy_timing × include_avoid）run_pick 0 差异；HTTP 提交任务+轮询结果 38 picks 0 差异；非交易日任务错误文案一致",
+    "note": ""
+  },
+  "GET /api/pick-perf/summary": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 4 组条件（空区间/带区间 × include_avoid 开关）strategies+overlap+dates+counts+pending 全字段 0 差异；oracle HTTP 对拍 0 差异",
+    "note": "只读聚合，不依赖选股引擎；本轮仅改为严格 bool 解析"
+  },
+  "GET /api/pick-perf/reconcile": {
+    "status": "VERIFIED",
+    "test": "oracle reconcile20261009 结果与落库行 0 差异；HTTP max_age 非法/越界 422、未登录 401、合法 200 返回 {ok,dates,detail,pending}",
+    "note": ""
+  },
+  "GET /api/pick-perf/rows": {
+    "status": "VERIFIED",
+    "test": "冒烟 6826 行分页 / 过滤 1168 行 / page_size 校验 422；本轮 include_avoid 严格 bool 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/pick-perf/signals": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 5 组（默认/close+noavoid/source=none/ma-break 含回避/ma-break noavoid）全字段 0 差异；非法 include_avoid 422；oracle HTTP 对拍 0 差异",
+    "note": "路由已注册；status.json 已登记"
+  },
+  "POST /api/pick-perf/run": {
+    "status": "VERIFIED",
+    "test": "oracle fresh/reuse/awaiting/nokline/force/reconcile 6 场景结果与 strategy_pick_perf+pick_perf_snapshot 行 0 差异；HTTP /api/pick-perf/run?dates=20261223 任务结果 0 差异；非法 days/force 422、未登录 401",
+    "note": "awaiting 未补未来日线时因外部抓数源差异（Q-002）出现差异，确定性副本 0 差异"
+  },
+  "GET /api/pick-perf/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 未知任务 404；未登录 401；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/pick/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 未知任务 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/backtest": {
+    "status": "VERIFIED",
+    "test": "oracle backtest 3 组（stock-skill/zhaban-dip-buy/closing-5pct 自定义 params）0 差异；HTTP 任务结果 0 差异，backtest_runs.params_json 与 metrics_json 与 Python 完全一致；缺 start 422、未登录 401",
+    "note": "保留源 compute_metrics 中 pnls 变量覆盖导致的 avg_pnl/best/worst 口径"
+  },
+  "GET /api/backtest/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 未知任务 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/backtest/runs": {
+    "status": "VERIFIED",
+    "test": "冒烟 真实回测历史 limit=2；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/stock/{code}/kline": {
+    "status": "VERIFIED",
+    "test": "冒烟 游客只读 + 管理员令牌触发补抓；oracle HTTP 对拍 0 差异",
+    "note": ""
+  }
+}

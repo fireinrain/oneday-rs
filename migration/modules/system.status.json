@@ -1,0 +1,17 @@
+{
+  "GET /api/health": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/trading-day": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": "query 参数名只有 date_（对齐源 def trading_day(date_: str = \"\")），缓存 key 用原始入参；缺省取北京时间当天"
+  },
+  "GET /api/trade-calendar": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": "year<=0 取当前年份；缺失年份通过新浪交易日历补拉（src/calendar.rs）"
+  }
+}

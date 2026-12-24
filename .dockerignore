@@ -1,0 +1,9 @@
+target
+data
+node_modules
+web/vite-app/node_modules
+web/vite-app/dist
+.git
+.idea
+*.log
+stock-report

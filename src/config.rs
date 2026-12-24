@@ -1,0 +1,345 @@
+//! 全局配置：读取 config.toml + 环境变量覆盖（口径与原 Python `app/config.py` 一致）。
+//!
+//! 优先级：环境变量 > config.toml > 默认值。相对路径基于 config.toml 所在目录解析。
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub base_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub data_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub cache_dir: PathBuf,
+    pub database_url: String,
+
+    pub default_rolling_days: i64,
+    pub hot_rank_keep_days: i64,
+
+    pub fetch_retry_max: i64,
+    pub fetch_retry: i64,
+    pub fetch_timeout: u64,
+
+    pub ff_fetch_budget: f64,
+    pub ff_breaker_fails: i64,
+    pub ff_breaker_cooldown: f64,
+
+    pub admin_email: String,
+    pub admin_password: String,
+
+    /// 旧版稳定令牌（默认关闭；仅显式开启且非默认管理员密码时启用）
+    pub allow_legacy_token: bool,
+    /// 允许的跨域来源（默认空 = 不启用 CORS）
+    pub cors_allow_origins: Vec<String>,
+    /// 登录失败限流：同 (IP, 账号) 最大失败次数
+    pub login_max_fails: i64,
+    /// 登录失败限流：同 IP 最大失败次数
+    pub login_ip_max_fails: i64,
+    /// 登录失败限流窗口（秒）
+    pub login_window_sec: i64,
+
+    pub ths_session_dir: String,
+    pub ths_username: String,
+    pub ths_password: String,
+    pub ths_limit_codes: String,
+
+    /// 每日报告 Markdown 目录（默认 `<base>/stock-report`，环境变量 `STOCK_REPORT_DIR` 覆盖）
+    pub report_dir: PathBuf,
+    /// 前端构建产物目录（默认 `<base>/web/vite-app/dist`，环境变量 `WEB_DIST` 覆盖）
+    pub web_dist: PathBuf,
+    /// 监听地址：环境变量 `FFS_BIND`（默认 127.0.0.1:8080）
+    pub bind: String,
+    /// GitHub API Token（每日报告回落到 GitHub 时使用）
+    pub github_token: String,
+    /// GitHub 报告仓库（owner/repo），环境变量 `STOCK_REPORT_REPO`
+    pub github_repo: String,
+    /// 是否 Mock 国家队数据（NATIONALTM_MOCK=true）
+    pub nationaltm_mock: bool,
+
+    raw: toml::Value,
+}
+
+impl Config {
+    pub fn load() -> Self {
+        let base_dir = env::var("FFS_BASE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| default_base_dir());
+        let config_path = env::var("FFS_CONFIG")
+            .map(PathBuf::from)
+            .map(|p| if p.is_absolute() { p } else { base_dir.join(p) })
+            .unwrap_or_else(|_| base_dir.join("config.toml"));
+
+        let raw = fs::read_to_string(&config_path)
+            .ok()
+            .and_then(|s| toml::from_str::<toml::Value>(&s).ok())
+            .unwrap_or(toml::Value::Table(Default::default()));
+
+        let cfg_dir = config_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| base_dir.clone());
+
+        let data_raw = env_str("STOCK_DATA_DIR").unwrap_or_else(|| {
+            Self::get_str(&raw, "data", "dir").unwrap_or_else(|| "data".to_string())
+        });
+        let data_dir = resolve_path(&cfg_dir, &data_raw);
+        let _ = fs::create_dir_all(&data_dir);
+        let cache_dir = data_dir.join("cache");
+        let _ = fs::create_dir_all(&cache_dir);
+        let db_path = data_dir.join("stock.db");
+
+        let database_url = env_str("STOCK_DATABASE_URL")
+            .or_else(|| Self::get_str(&raw, "database", "url"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("sqlite:///{}", db_path.display()));
+
+        let default_rolling_days = Self::get_i64(&raw, "review", "rolling_days").unwrap_or(120);
+        let hot_rank_keep_days = env::var("STOCK_HOT_RANK_KEEP_DAYS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .or_else(|| Self::get_i64(&raw, "hot_rank", "keep_days"))
+            .unwrap_or(90);
+
+        let fetch_retry_max = 3i64;
+        let fetch_retry = env::var("STOCK_FETCH_RETRY")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| Self::get_i64(&raw, "network", "fetch_retry"))
+            .unwrap_or(2)
+            .clamp(1, fetch_retry_max);
+        let fetch_timeout = Self::get_i64(&raw, "network", "fetch_timeout")
+            .unwrap_or(20)
+            .max(1) as u64;
+
+        let ff_fetch_budget = env::var("STOCK_FF_BUDGET")
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| Self::get_f64(&raw, "network", "ff_budget"))
+            .unwrap_or(25.0);
+        let ff_breaker_fails = env::var("STOCK_FF_BREAKER_FAILS")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| Self::get_i64(&raw, "network", "ff_breaker_fails"))
+            .unwrap_or(3);
+        let ff_breaker_cooldown = env::var("STOCK_FF_BREAKER_COOLDOWN")
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| Self::get_f64(&raw, "network", "ff_breaker_cooldown"))
+            .unwrap_or(300.0);
+
+        let admin_email = env_str("ADMIN_EMAIL")
+            .or_else(|| Self::get_str(&raw, "admin", "email"))
+            .unwrap_or_else(|| "admin@example.com".to_string());
+        let admin_password = env_str("ADMIN_PASSWORD")
+            .or_else(|| Self::get_str(&raw, "admin", "password"))
+            .unwrap_or_else(|| "admin123".to_string());
+
+        // 对齐源 `config.py`：旧版稳定令牌默认关闭；CORS 默认不启用；登录失败限流参数。
+        let allow_legacy_token = env_str("AUTH_ALLOW_LEGACY_TOKEN")
+            .or_else(|| Self::get_str(&raw, "auth", "allow_legacy_token"))
+            .map(|s| {
+                matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+        let cors_raw = env_str("CORS_ALLOW_ORIGINS")
+            .or_else(|| Self::cors_origins_raw(&raw))
+            .unwrap_or_default();
+        let cors_allow_origins: Vec<String> = cors_raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let login_max_fails = env::var("LOGIN_MAX_FAILS")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| Self::get_i64(&raw, "auth", "login_max_fails"))
+            .unwrap_or(5);
+        let login_ip_max_fails = env::var("LOGIN_IP_MAX_FAILS")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| Self::get_i64(&raw, "auth", "login_ip_max_fails"))
+            .unwrap_or(20);
+        let login_window_sec = env::var("LOGIN_WINDOW_SEC")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| Self::get_i64(&raw, "auth", "login_window_sec"))
+            .unwrap_or(900);
+
+        let ths_session_dir = env_str("THS_SESSION_DIR")
+            .or_else(|| Self::get_str(&raw, "ths", "session_dir"))
+            .unwrap_or_default();
+        let ths_username = env_str("THS_USERNAME")
+            .or_else(|| Self::get_str(&raw, "ths", "username"))
+            .unwrap_or_default();
+        let ths_password = env_str("THS_PASSWORD")
+            .or_else(|| Self::get_str(&raw, "ths", "password"))
+            .unwrap_or_default();
+        let ths_limit_codes = env_str("THS_LIMIT_CODES")
+            .or_else(|| Self::get_str(&raw, "ths", "limit_codes"))
+            .unwrap_or_default();
+
+        let report_dir = env_str("STOCK_REPORT_DIR")
+            .map(|p| resolve_path(&base_dir, &p))
+            .unwrap_or_else(|| base_dir.join("stock-report"));
+        let web_dist = env_str("WEB_DIST")
+            .map(|p| resolve_path(&base_dir, &p))
+            .unwrap_or_else(|| base_dir.join("web/vite-app/dist"));
+        let bind = env::var("FFS_BIND").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
+        let github_token = env::var("GITHUB_TOKEN").unwrap_or_default();
+        let github_repo = env::var("STOCK_REPORT_REPO")
+            .unwrap_or_else(|_| "fireinrain/fight-for-stock".to_string());
+        let nationaltm_mock = env::var("NATIONALTM_MOCK")
+            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .unwrap_or(false);
+
+        Self {
+            base_dir,
+            config_path,
+            data_dir,
+            db_path,
+            cache_dir,
+            database_url,
+            default_rolling_days,
+            hot_rank_keep_days,
+            fetch_retry_max,
+            fetch_retry,
+            fetch_timeout,
+            ff_fetch_budget,
+            ff_breaker_fails,
+            ff_breaker_cooldown,
+            admin_email,
+            admin_password,
+            allow_legacy_token,
+            cors_allow_origins,
+            login_max_fails,
+            login_ip_max_fails,
+            login_window_sec,
+            ths_session_dir,
+            ths_username,
+            ths_password,
+            ths_limit_codes,
+            report_dir,
+            web_dist,
+            bind,
+            github_token,
+            github_repo,
+            nationaltm_mock,
+            raw,
+        }
+    }
+
+    pub fn get_str(raw: &toml::Value, section: &str, key: &str) -> Option<String> {
+        let v = raw.get(section)?.get(key)?;
+        match v {
+            toml::Value::String(s) => Some(s.clone()),
+            toml::Value::Integer(i) => Some(i.to_string()),
+            toml::Value::Float(f) => Some(f.to_string()),
+            toml::Value::Boolean(b) => Some(b.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn get_i64(raw: &toml::Value, section: &str, key: &str) -> Option<i64> {
+        let v = raw.get(section)?.get(key)?;
+        match v {
+            toml::Value::Integer(i) => Some(*i),
+            toml::Value::Float(f) => Some(*f as i64),
+            toml::Value::String(s) => s.trim().parse().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn get_f64(raw: &toml::Value, section: &str, key: &str) -> Option<f64> {
+        let v = raw.get(section)?.get(key)?;
+        match v {
+            toml::Value::Integer(i) => Some(*i as f64),
+            toml::Value::Float(f) => Some(*f),
+            toml::Value::String(s) => s.trim().parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// 读取任意 [section].key（用于扩展配置）
+    pub fn section_str(&self, section: &str, key: &str) -> Option<String> {
+        Self::get_str(&self.raw, section, key)
+    }
+
+    /// `[cors].allow_origins` 支持 TOML 字符串（逗号分隔）或字符串数组
+    fn cors_origins_raw(raw: &toml::Value) -> Option<String> {
+        let v = raw.get("cors")?.get("allow_origins")?;
+        match v {
+            toml::Value::String(s) => Some(s.clone()),
+            toml::Value::Array(arr) => Some(
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+            _ => None,
+        }
+    }
+}
+
+fn default_base_dir() -> PathBuf {
+    // 开发/部署形态：可执行文件位于 <base>/target/{debug,release}/oneday-rs
+    // 或 docker 内 WORKDIR /app；优先当前工作目录，其次可执行文件上溯。
+    if let Ok(cwd) = env::current_dir() {
+        if cwd.join("config.toml").is_file() || cwd.join("backend").is_dir() {
+            return cwd;
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        let mut p = exe.parent().map(Path::to_path_buf);
+        while let Some(dir) = p {
+            if dir.join("config.toml").is_file() {
+                return dir;
+            }
+            p = dir.parent().map(Path::to_path_buf);
+        }
+    }
+    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn env_str(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|s| !s.is_empty())
+}
+
+fn resolve_path(base: &Path, raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        p
+    } else {
+        base.join(p)
+    }
+}
+
+/// 配置摘要（脱敏后写启动日志）
+pub fn redacted_summary(cfg: &Config) -> serde_json::Value {
+    json!({
+        "config_path": cfg.config_path.display().to_string(),
+        "data_dir": cfg.data_dir.display().to_string(),
+        "database_url": mask_url(&cfg.database_url),
+        "report_dir": cfg.report_dir.display().to_string(),
+        "web_dist": cfg.web_dist.display().to_string(),
+        "bind": cfg.bind,
+        "fetch_retry": cfg.fetch_retry,
+        "fetch_timeout": cfg.fetch_timeout,
+    })
+}
+
+fn mask_url(url: &str) -> String {
+    // 隐藏 user:pass@ 部分
+    if let Some(scheme_end) = url.find("://") {
+        let rest = &url[scheme_end + 3..];
+        if let Some(at) = rest.find('@') {
+            return format!("{}://***@{}", &url[..scheme_end], &rest[at + 1..]);
+        }
+    }
+    url.to_string()
+}

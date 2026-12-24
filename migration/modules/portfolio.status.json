@@ -1,0 +1,42 @@
+{
+  "POST /api/portfolio/new": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（capital=1000000 创建返回 id+快照）",
+    "note": ""
+  },
+  "GET /api/portfolio/list": {
+    "status": "VERIFIED",
+    "test": "冒烟 分页 + 指标；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/portfolio/search": {
+    "status": "VERIFIED",
+    "test": "冒烟 600519 → 贵州茅台；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/portfolio/{pid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 404 组合不存在；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "PUT /api/portfolio/{pid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（改名返回 {ok,id,name}）",
+    "note": ""
+  },
+  "POST /api/portfolio/{pid}/trade": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（买入/默认价买入/卖出，含手续费、已实现盈亏与快照；非 100 股整数倍 400；side 非法 400）",
+    "note": ""
+  },
+  "POST /api/portfolio/{pid}/refresh": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（刷新快照）",
+    "note": ""
+  },
+  "DELETE /api/portfolio/{pid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（deleted=1；删除后详情 404）",
+    "note": ""
+  }
+}

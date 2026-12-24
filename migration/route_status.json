@@ -1,0 +1,857 @@
+{
+  "GET /api/auction/snapshot": {
+    "status": "VERIFIED",
+    "test": "冒烟 真实库 7 日快照，AQS v2 字段完整（limit=2）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/auction/dates": {
+    "status": "VERIFIED",
+    "test": "冒烟 返回 7 个日期 + latest；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/auction/history": {
+    "status": "VERIFIED",
+    "test": "冒烟 按日汇总曲线；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/auction/validation": {
+    "status": "VERIFIED",
+    "test": "冒烟 max_dates=2 → 2021 样本，IC 0.176；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/auction/capture": {
+    "status": "IMPLEMENTED",
+    "test": "oracle 场景对拍均 0 差异：历史日期 20260101 → {status:\"unsupported\",count:0,...,message:\"免费行情只有当下快照，历史日期无法补抓（需 Tushare 付费接口）\"}；force=bad → 422；当日非窗口时段 → {status:\"empty\",fetched:1,kept:0,total:1,outside_window:1,attempt:1}（忽略 fetch_sec）；meta fetch:call_auction:<date> 已存在 → {status:\"cached\",count:0,message:\"今日已采集\"}；meta auction:retry:<date> 未到期 → {status:\"retry_later\",count:0,message:\"上次采集不完整，冷却中\"}。仅真实 09:25~09:30 窗口成功采集分支依赖交易时段未实测",
+    "note": "成功采集分支依赖 09:25~09:30 窗口"
+  },
+  "POST /api/auth/login": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍（Rust HTTP vs Python TestClient，同一 DB）：错误密码 401、连续 5 次失败后第 6 次 429「登录尝试过多，请 N 秒后再试」、换 IP 正确密码 200 返回 token+principal（permissions 排序一致）、旧版稳定令牌默认 401；成功后 /api/auth/me 为 super_admin",
+    "note": "对齐源提交 5fa43ec6：LoginGuard 限流（同 (IP,账号) 5 次 / 同 IP 20 次 / 15 分钟，成功仅清账号桶）；登录失败计入 guard，账号停用 403 不计入"
+  },
+  "POST /api/auth/logout": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍：退出返回 {code:0,data:null,message:\"已退出登录\"}；退出后 /api/auth/me 为 guest、受保护接口 401",
+    "note": ""
+  },
+  "GET /api/auth/me": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 0 差异：无 token 返回 guest 结构；登录后返回 principal（role/email/username/display_name/permissions/is_super_admin）；oracle HTTP 对拍 0 差异",
+    "note": "全站登录门禁白名单路径之一"
+  },
+  "GET /api/data/pool": {
+    "status": "VERIFIED",
+    "test": "冒烟 默认最新交易日池 + 非法 kind 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/data/status": {
+    "status": "VERIFIED",
+    "test": "冒烟 pool_dates 469 / kline_dates / kline_count / kline_codes / db_size；oracle HTTP 对拍：全字段 0 差异（db_size.bytes 依赖各自 DB 文件+WAL 当前大小，结构一致）",
+    "note": ""
+  },
+  "POST /api/data/backup": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库 fixture，Python TestClient vs Rust axum）0 差异：start 返回 task_id/status=running；轮询 status=done/progress=100/finished=true/error=null；已完成任务 cancel 返回 {ok:true,finished:true,status:\"done\"}；下载 200（zip 内容二进制，忽略字节）；下载后再查 404「task not found」（产物已清理）。raw_size 两边一致 536576，zip_size 因压缩器/时间戳不同（14813 vs 15362）已忽略",
+    "note": "备份接口 requires super_admin；大库(1.8GB)早前冒烟也已通过"
+  },
+  "GET /api/data/backup/{task_id}": {
+    "status": "VERIFIED",
+    "test": "冒烟 进度轮询 / 未知任务 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/data/backup/{task_id}/cancel": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库 + 80MB filler 让备份处于压缩中）0 差异：运行中 cancel → {ok:true,finished:false}；随后状态 {cancelled:true,status:\"failed\",error:\"已取消\",progress:0,finished:true}（两边完全一致）；对已完成任务 cancel → {ok:true,finished:true,status:\"done\"}；未知任务 404「task not found」",
+    "note": ""
+  },
+  "GET /api/data/backup/{task_id}/download": {
+    "status": "VERIFIED",
+    "test": "编译/单元；完整下载未冒烟（1.8GB）；oracle HTTP 对拍 0 差异",
+    "note": "流式响应，结束后删除产物"
+  },
+  "POST /api/data/today": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异：小库不预置当日池时实时抓取 20261224 → {date:\"20261224\",status:\"ok\",fetched:true,limit_up:62,break:23,limit_down:14,trading_day:true} 与 Python 完全一致；已预置池+快照时返回 {date,status:\"cached\",fetched:false} 完全一致；周末/盘中分支为时间门禁未实测",
+    "note": ""
+  },
+  "POST /api/data/fetch": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（已缓存交易日 20261223 → job 完成 cached=1；未来日期 finished=true；非法日期 500 对齐源）",
+    "note": ""
+  },
+  "GET /api/data/fetch/job/{job_id}": {
+    "status": "VERIFIED",
+    "test": "冒烟 轮询进度/计数；未知任务 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/data/fetch/job/{job_id}/cancel": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（cancel 返回 ok=true；未知 job 404）",
+    "note": ""
+  },
+  "POST /api/data/kline/backfill": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（小库 fixture：3 只 stock_list，20261223 日线已入库）：POST 返回 {job_id, total:3, started:true}；GET job 返回 {job_id:\"f1\",start,end,requested:3,done:3,fetched:0,cached:3,failed_count:0,failed:[],current:\"\",finished:true,cancelled:false}（已修复 requested 回退 total）；job cancel 返回 {ok:true}",
+    "note": "真实补抓依赖网络日 K 源（Q-002）"
+  },
+  "GET /api/data/health": {
+    "status": "VERIFIED",
+    "test": "冒烟 8 张表滞后/覆盖/股票池/净收益缺口全字段；oracle HTTP 对拍：全字段 0 差异（checked_at 为当前时间，跨秒时不同）",
+    "note": "pick_perf.pending_health 待 strategy 模块"
+  },
+  "POST /api/admin/backfill": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（action=stop / start / 未知动作）",
+    "note": "实际回补循环在 scheduler 中执行"
+  },
+  "POST /api/admin/backfill/delete": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（越界年份 1989 / 无数据年份 1990）",
+    "note": ""
+  },
+  "GET /api/admin/backfill": {
+    "status": "VERIFIED",
+    "test": "冒烟 状态 + coverage=true（2.5s，真实覆盖度）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/admin/backfill/rebuild-coverage": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（years=33、code_years=48014；已修复 refresh_kline_year_stat 第二个返回值误统计为年份数的问题）",
+    "note": ""
+  },
+  "POST /api/admin/backfill/daily-run": {
+    "status": "VERIFIED",
+    "test": "oracle 统一对拍 0 差异：light_only=bad → 422；light_only=true 提交返回 {task_id(随机),status:\"running\",mode:\"light\"}，轮询 /daily-task/{tid} 至完成：两边均 {status:\"done\",result:[],error:null}（Python 19.0s / Rust 11.1s，忽略 started/finished 时间戳）；light_only=false 的完整日更耗时 20+ 分钟未在该轮对拍",
+    "note": "任务体依赖 scheduler 日更"
+  },
+  "GET /api/admin/backfill/daily-task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 任务状态 / 未知 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/admin/backfill/market-amount": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（空 rows 400 / 非法日期 400 / 越界值 400 文案 -1.0 对齐 / 合法导入含自动合计）",
+    "note": ""
+  },
+  "POST /api/diary": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（新建与同日更新；mood/rating/profit_pct 空串处理一致；已修复 upsert 消耗 AUTOINCREMENT 序号导致后续 id 偏移的问题）",
+    "note": ""
+  },
+  "GET /api/diary/entry/{date}": {
+    "status": "VERIFIED",
+    "test": "冒烟 返回 diary；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/diary/list": {
+    "status": "VERIFIED",
+    "test": "冒烟 分页 total/pages；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "DELETE /api/diary/entry/{date}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（删除 + 二次 404）",
+    "note": ""
+  },
+  "GET /api/diary/moods": {
+    "status": "VERIFIED",
+    "test": "冒烟 返回 6 种情绪；oracle HTTP 对拍 0 差异",
+    "note": "JSON 对象键序无意义，前端用本地 MOOD_MAP"
+  },
+  "GET /api/diary/profit-series": {
+    "status": "VERIFIED",
+    "test": "冒烟 返回序列；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/diary/auto-fill": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（date=20261223 → zt_count=32 dt_count=24 seal_rate=64.0 total_amount=13110.17）",
+    "note": ""
+  },
+  "GET /api/diary/export": {
+    "status": "VERIFIED",
+    "test": "冒烟 json/md 导出（含 Content-Disposition）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/diary/import": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（rows 导入；后续新行 id 与源一致）",
+    "note": ""
+  },
+  "DELETE /api/diary": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（清空返回 deleted）",
+    "note": ""
+  },
+  "GET /api/ff/realtime-flow": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财分时真实数据（2026-12-23 分钟行）；oracle HTTP 对拍 0 差异",
+    "note": "无代理池，直连"
+  },
+  "GET /api/ff/dates": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财+财联社日期并集；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/board": {
+    "status": "VERIFIED",
+    "test": "冒烟 win=5 → 496 行；biz 非法 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/history": {
+    "status": "VERIFIED",
+    "test": "冒烟 BK0475 逐日历史；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/ff/fetch": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异：响应完全一致（source=cls, status=ok, count=451, industry=54, concept=397）；东财为空时降级财联社",
+    "note": "真实上游降级路径已验证"
+  },
+  "POST /api/ff/import": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（空 rows 400「需要 rows 数组」；导入后 /api/ff/board?date=20261224&biz=industry&win=1 可查到导入行；已修复 save_sector_flow 覆盖 date 为空串的问题并固定表列投影）",
+    "note": ""
+  },
+  "GET /api/ff/cyb-weight-top": {
+    "status": "VERIFIED",
+    "test": "冒烟 中证权重 + 腾讯行情 + 行业补全；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/market-amount-top": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财成交额榜 + 名次变化 + 占比；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/rank-days": {
+    "status": "VERIFIED",
+    "test": "冒烟 amount/cyb 两个榜日期；非法 board 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/rank-history": {
+    "status": "VERIFIED",
+    "test": "冒烟 按 code 序列 / 按 date 整榜 / 无参提示；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/game/new": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍：固定 code=600519、days=30、warm_start=5 创建任务，任务结果快照与源一致（task_id 为随机值，正常不同）",
+    "note": ""
+  },
+  "GET /api/game/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 轮询返回 done + 快照；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/game/{sid}/action": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（predict；非法 predict 400「纯判断仅支持 预测涨/跌 或 结束」）",
+    "note": ""
+  },
+  "GET /api/game/history": {
+    "status": "VERIFIED",
+    "test": "冒烟 分页 + metrics；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/game/{sid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 详情；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "DELETE /api/game/{sid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（deleted=1；删除后详情 404「训练不存在」）",
+    "note": ""
+  },
+  "GET /api/hot-rank/live": {
+    "status": "VERIFIED",
+    "test": "冒烟 三平台实时抓取（limit=2）+ 上一档名次差；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/hot-rank/capture": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（limit=1 → ts/time/ths/dfcf/tgb 完全一致）；limit=0 422 已另测",
+    "note": "公开路由与源一致"
+  },
+  "GET /api/hot-rank/intraday": {
+    "status": "VERIFIED",
+    "test": "冒烟 600519 分时；缺 code → 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/hot-rank/snapshots": {
+    "status": "VERIFIED",
+    "test": "冒烟 快照时间倒序；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/hot-rank/history": {
+    "status": "VERIFIED",
+    "test": "冒烟 最新档三平台各 12 行 + prev 名次差；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/hot-rank/trend": {
+    "status": "VERIFIED",
+    "test": "冒烟 空轨迹结构 + source 校验；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/hot-rank/evolution": {
+    "status": "VERIFIED",
+    "test": "冒烟 24 档 / 16 只股票的演化序列；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/indices/minute": {
+    "status": "VERIFIED",
+    "test": "冒烟 4 大指数真实分时（242 点/只）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/indices/kline": {
+    "status": "VERIFIED",
+    "test": "冒烟 30 日上证日K；oracle HTTP 对拍：合法入参 0 差异；非法 days=5 状态码同为 422，文案不同（Q-004）",
+    "note": ""
+  },
+  "GET /api/sentiment/index": {
+    "status": "VERIFIED",
+    "test": "冒烟 AShareHub sent_idx 真实序列 + Redis 缓存；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/live/telegraph": {
+    "status": "VERIFIED",
+    "test": "冒烟 财联社真实响应（当日窗口过滤后为空，与源一致）；oracle HTTP 对拍 0 差异",
+    "note": "签名 SHA1→MD5 已用已知向量测试"
+  },
+  "GET /api/live/changes": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财 852 条，limit=3 截断，times 计数，非法 type 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/live/yesterday-zt": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财昨涨停池 + 腾讯高开比；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/live/yesterday-zt/stats": {
+    "status": "VERIFIED",
+    "test": "冒烟 落库聚合红盘率/晋级率/高开率；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/live/yesterday-zt/detail": {
+    "status": "VERIFIED",
+    "test": "冒烟 20261203 明细 + 非法日期 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/live/ths/changes": {
+    "status": "VERIFIED",
+    "test": "冒烟 503 同花顺数据源不可用；oracle HTTP 对拍 0 差异",
+    "note": "无 thsdk（Q-002），按源不可用分支降级"
+  },
+  "GET /api/live/ths/popularity": {
+    "status": "VERIFIED",
+    "test": "冒烟 503 同花顺数据源不可用；oracle HTTP 对拍 0 差异",
+    "note": "同上"
+  },
+  "GET /api/nt/groups": {
+    "status": "VERIFIED",
+    "test": "冒烟 真实库 5 个分组（全部 2650 / 核心 269 / 社保 1143 / 养老 462 / 产业 94）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/statuses": {
+    "status": "VERIFIED",
+    "test": "冒烟 深套/盈利/被套/高利；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/confidence-levels": {
+    "status": "VERIFIED",
+    "test": "冒烟 A0/B1498/C1152/D0；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/latest-date": {
+    "status": "VERIFIED",
+    "test": "冒烟 2026-12-05 02:01:15；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/overview": {
+    "status": "VERIFIED",
+    "test": "冒烟 全量/分组/状态/置信过滤；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/rank": {
+    "status": "VERIFIED",
+    "test": "冒烟 真实库 limit=2 / sort_by=avg_profit_pct / 非法参数 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/history": {
+    "status": "VERIFIED",
+    "test": "冒烟 000001/中国证券金融 6 期历史；缺参数 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/holder-portfolio": {
+    "status": "VERIFIED",
+    "test": "冒烟 中国证券金融 108 只、市值 4830.68 亿、收益率 12.46%；缺 holder 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/positions": {
+    "status": "VERIFIED",
+    "test": "冒烟 2650 行分页 / 搜索 30 行 / 机构+升序 8 行 / page_size 非法 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/detail/{ts_code}": {
+    "status": "VERIFIED",
+    "test": "冒烟 000001：持仓 1、基本面 13 字段、K线 770、历史成本 0；未知代码空结构；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/detail/{ts_code}/history-costs": {
+    "status": "VERIFIED",
+    "test": "冒烟 000001 返回空数组；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/repair-status": {
+    "status": "VERIFIED",
+    "test": "冒烟 total=1534 need_repair=1534 hist=0 rate=0.0；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/nt/report-monitor": {
+    "status": "VERIFIED",
+    "test": "冒烟 最新财报期/公告日 + is_report_day；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/nt/sync": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（NATIONALTM_MOCK=true，小库 3 只 stock_list）：POST 返回 {job_id:\"nt1\",status:\"running\"}；GET sync-status/nt1 → done，result {date,target_codes:3,nt_hit:3,kline_ok:3,fund_ok:3} 与 Python 完全一致；重复提交 reused=true 文案一致",
+    "note": "live 上游 push2his/clist 在本机网络不可达，按源实现"
+  },
+  "POST /api/nt/sync-incremental": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（NATIONALTM_MOCK=true，小库）：任务 nt2 done，result {date,kline_ok:3,fund_ok:3,total_codes:3} 与 Python 完全一致",
+    "note": ""
+  },
+  "GET /api/nt/sync-status/{job_id}": {
+    "status": "VERIFIED",
+    "test": "未知任务返回 {\"status\":\"not_found\"}；运行中/完成/错误状态字段与源一致（error/result/finished_at/kind/mode/started_at/status）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/nt/sync-test-data": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库）：返回 {date,mode:\"test\",stock_count:15,kline_rows:11745,fund_rows:15} 两边一致；shareholder_rows 为随机值（区间 [120,480] 且为 10 的倍数，Python 260 / Rust 250），已忽略",
+    "note": "随机合成数据，不能逐值比较 shareholder_rows"
+  },
+  "POST /api/nt/history-trace": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库 + 真实东财历史股东 API）：POST mode=incremental → job done，result {status:\"done\",processed:0,mode:\"incremental\",total_records:1} 与 Python 一致；detail/600000/history-costs 两边均为空数组（源实现存在字段名/日期格式不匹配导致 no-op，见 Q-015）",
+    "note": "源 bug 已复刻；如源修复需同步"
+  },
+  "POST /api/nt/repair": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（小库 + 真实东财历史股东 API）：job done，result {status:\"done\",fixed:0,targets:1} 与 Python 一致；history-costs 两边均为空数组（同 Q-015）",
+    "note": "源 bug 已复刻；如源修复需同步"
+  },
+  "POST /api/nt/reanalyze": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.run_analysis：结果 JSON 完全一致（analysis_rows=11719, confidence_dist B=9655/C=2055/D=9, latest_count=2650, total_rows=11719）；nt_positions_analysis 11719 行业务列 0 差异、nt_stock_basic 1557 行 0 差异",
+    "note": ""
+  },
+  "POST /api/portfolio/new": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（capital=1000000 创建返回 id+快照）",
+    "note": ""
+  },
+  "GET /api/portfolio/list": {
+    "status": "VERIFIED",
+    "test": "冒烟 分页 + 指标；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/portfolio/search": {
+    "status": "VERIFIED",
+    "test": "冒烟 600519 → 贵州茅台；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/portfolio/{pid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 404 组合不存在；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "PUT /api/portfolio/{pid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（改名返回 {ok,id,name}）",
+    "note": ""
+  },
+  "POST /api/portfolio/{pid}/trade": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（买入/默认价买入/卖出，含手续费、已实现盈亏与快照；非 100 股整数倍 400；side 非法 400）",
+    "note": ""
+  },
+  "POST /api/portfolio/{pid}/refresh": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（刷新快照）",
+    "note": ""
+  },
+  "DELETE /api/portfolio/{pid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（deleted=1；删除后详情 404）",
+    "note": ""
+  },
+  "GET /api/reports/days": {
+    "status": "VERIFIED",
+    "test": "cargo test report + 冒烟 62 天/183 份；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/reports/days/{date}": {
+    "status": "VERIFIED",
+    "test": "冒烟 200/400/404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/reports/content": {
+    "status": "VERIFIED",
+    "test": "冒烟 content 元数据 + 路径穿越 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/reports/search": {
+    "status": "VERIFIED",
+    "test": "冒烟 关键词命中 180 份 / limit 截断 / date_hits 全集；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/review/dates": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/review/overview": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/review/emotion": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/review/ladder": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/review/sector": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/strategies": {
+    "status": "VERIFIED",
+    "test": "oracle registry.STRATEGIES 0 差异（equal: True keys: 9）；HTTP 未登录 401 / 带令牌 200；oracle HTTP 对拍 0 差异",
+    "note": "本轮补上 pick:run 权限（对齐 main.py router 级依赖）"
+  },
+  "POST /api/pick": {
+    "status": "VERIFIED",
+    "test": "oracle 36 组（9 策略 × buy_timing × include_avoid）run_pick 0 差异；HTTP 提交任务+轮询结果 38 picks 0 差异；非交易日任务错误文案一致",
+    "note": ""
+  },
+  "GET /api/pick-perf/summary": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 4 组条件（空区间/带区间 × include_avoid 开关）strategies+overlap+dates+counts+pending 全字段 0 差异；oracle HTTP 对拍 0 差异",
+    "note": "只读聚合，不依赖选股引擎；本轮仅改为严格 bool 解析"
+  },
+  "GET /api/pick-perf/reconcile": {
+    "status": "VERIFIED",
+    "test": "oracle reconcile20261009 结果与落库行 0 差异；HTTP max_age 非法/越界 422、未登录 401、合法 200 返回 {ok,dates,detail,pending}",
+    "note": ""
+  },
+  "GET /api/pick-perf/rows": {
+    "status": "VERIFIED",
+    "test": "冒烟 6826 行分页 / 过滤 1168 行 / page_size 校验 422；本轮 include_avoid 严格 bool 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/pick-perf/signals": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 5 组（默认/close+noavoid/source=none/ma-break 含回避/ma-break noavoid）全字段 0 差异；非法 include_avoid 422；oracle HTTP 对拍 0 差异",
+    "note": "路由已注册；status.json 已登记"
+  },
+  "POST /api/pick-perf/run": {
+    "status": "VERIFIED",
+    "test": "oracle fresh/reuse/awaiting/nokline/force/reconcile 6 场景结果与 strategy_pick_perf+pick_perf_snapshot 行 0 差异；HTTP /api/pick-perf/run?dates=20261223 任务结果 0 差异；非法 days/force 422、未登录 401",
+    "note": "awaiting 未补未来日线时因外部抓数源差异（Q-002）出现差异，确定性副本 0 差异"
+  },
+  "GET /api/pick-perf/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 未知任务 404；未登录 401；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/pick/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 未知任务 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/backtest": {
+    "status": "VERIFIED",
+    "test": "oracle backtest 3 组（stock-skill/zhaban-dip-buy/closing-5pct 自定义 params）0 差异；HTTP 任务结果 0 差异，backtest_runs.params_json 与 metrics_json 与 Python 完全一致；缺 start 422、未登录 401",
+    "note": "保留源 compute_metrics 中 pnls 变量覆盖导致的 avg_pnl/best/worst 口径"
+  },
+  "GET /api/backtest/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 未知任务 404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/backtest/runs": {
+    "status": "VERIFIED",
+    "test": "冒烟 真实回测历史 limit=2；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/stock/{code}/kline": {
+    "status": "VERIFIED",
+    "test": "冒烟 游客只读 + 管理员令牌触发补抓；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/health": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/trading-day": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": "query 参数名只有 date_（对齐源 def trading_day(date_: str = \"\")），缓存 key 用原始入参；缺省取北京时间当天"
+  },
+  "GET /api/trade-calendar": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": "year<=0 取当前年份；缺失年份通过新浪交易日历补拉（src/calendar.rs）"
+  },
+  "GET /api/track/pool": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍（默认待办 / view=all / 组合筛选）0 差异；冒烟 默认待办 102 行 / view=all 2105 行 / status=exited 0 行",
+    "note": ""
+  },
+  "GET /api/track/pool/{tid}": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异；详情 + daily；未知 id 404",
+    "note": ""
+  },
+  "GET /api/track/ready": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异（当前库 0 行）",
+    "note": ""
+  },
+  "GET /api/track/summary": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 0 差异（修复 avg_pull_pct 不四舍五入并补 window_days）；冒烟 total=2105 watching=1855 pulling_back=247；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/track/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 未知任务 404 / 未登录 401；refresh 任务轮询实测 done；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/track/backtest-stats": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异（空库结构 total=0）",
+    "note": ""
+  },
+  "POST /api/track/pool/{tid}/confirm": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异：ready 行确认入场 → entered；非 ready 再确认 400「只有 ready 状态的股票才能确认入场」",
+    "note": ""
+  },
+  "POST /api/track/pool/{tid}/exit": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异：entered 手工退出 → exited；非 entered 400「只有 entered 状态的股票才能手动退出」",
+    "note": ""
+  },
+  "DELETE /api/track/pool/{tid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（标记 exited/manual + exit_date 为 8 位日期）",
+    "note": ""
+  },
+  "DELETE /api/track/pool": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（批量 removed；不存在 id 跳过；空 ids 422）",
+    "note": ""
+  },
+  "POST /api/track/refresh": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.refresh_all(lookback=20)：结果 JSON 完全一致（updated=274 ready=0 catch_up.added=300）；track_pool 2405 行、track_daily 5755 行业务列 0 差异",
+    "note": "异步任务：提交返回 task_id，状态通过 GET /api/track/task/{tid} 轮询"
+  },
+  "POST /api/track/add": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.add_manual('000573','20261223')：返回 id=3840，track_pool 行业务列 0 差异；重复添加返回 400「添加失败：已存在或数据不足」",
+    "note": ""
+  },
+  "POST /api/track/pool-from/{date}": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.pool_from_limit_up('20261223')：均返回 0，result JSON 完全一致",
+    "note": ""
+  },
+  "POST /api/track/catch-up": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.catch_up_pool(start=20261215,end=20261223,lookback=5)：返回 JSON 完全一致；默认 lookback=20",
+    "note": "异步任务"
+  },
+  "POST /api/track/purge": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 purge_track_dead(days=7)：dry_run=true 返回完全一致（total=176 daily=1335 by_rule terminal=142/bearish=34/overdue=0）；dry_run=false 返回完全一致（deleted=176），删除后 track_pool 2264 行 / track_daily 4420 行两边一致",
+    "note": "默认 dry_run=true 只预览"
+  },
+  "GET /api/users": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/users/options/roles": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/users": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍（Rust HTTP vs Python TestClient，同一 DB）：创建成功返回 200 与 _safe 用户字段（email 转小写、display_name 去空格、role_label 正确）；重复用户名/邮箱 409、密码过短 400「密码至少 6 位」、非法角色 400「角色不合法」均一致",
+    "note": "created_at 为当前时间，两次请求间自然不同"
+  },
+  "PUT /api/users/{uid}": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍：更新 display_name/email/role/status 返回 200 且字段一致；非法角色 400；不存在用户 404「用户不存在」",
+    "note": ""
+  },
+  "DELETE /api/users/{uid}": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍：删除返回 {code:0,data:null,message:\"已删除\"}；重复删除 404「用户不存在」；内置超管/当前登录用户/最后一名超管保护逻辑与源一致",
+    "note": ""
+  },
+  "PUT /api/users/{uid}/password": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍：重置密码返回 200「密码已重置，该用户需重新登录」并吊销该用户全部会话；密码短于 6 位 400「密码至少 6 位」",
+    "note": ""
+  },
+  "GET /api/watchlist": {
+    "status": "VERIFIED",
+    "test": "cargo test watch + 手工冒烟 /api/watchlist?with_quote=false&with_pct=false；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/watchlist": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（新增 + 重复添加幂等 + 非法 code 400）",
+    "note": ""
+  },
+  "POST /api/watchlist/import": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（groups + rows 导入）",
+    "note": ""
+  },
+  "DELETE /api/watchlist": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（ids 批量删除）",
+    "note": ""
+  },
+  "DELETE /api/watchlist/{wid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "PUT /api/watchlist/{wid}/alerts": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（6 个提醒字段）",
+    "note": ""
+  },
+  "GET /api/watchlist/quote": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 腾讯批量行情；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/watchlist/groups": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 真实库分组返回；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/watchlist/groups": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（建组；重名 400）",
+    "note": ""
+  },
+  "PUT /api/watchlist/groups/{gid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "DELETE /api/watchlist/groups/{gid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/watchlist/groups/{gid}/items": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "DELETE /api/watchlist/groups/{gid}/items/{wid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/zengzt/pool": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 真实库分档输出；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/cb-volume/pool": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 真实库 656 行分档输出；oracle HTTP 对拍 0 差异",
+    "note": "懒补全依赖东财 clist"
+  },
+  "POST /api/cb-volume/backfill": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（同一 DB 副本，Python TestClient vs Rust axum）0 差异：POST /api/cb-volume/backfill?days=10 → 两边均 {status:\"ok\", date:\"20261224\", detected:117, saved:117}；落库 cb_volume_pool 行集合与源完全一致。已补东财 datacenter-web 兜底源（akshare bond_cb_list_em 等价），并修复缺失报价(\"-\")过滤差异；days=abc 422 已对齐",
+    "note": "上游可达性未做端到端"
+  },
+  "GET /api/us-market/snapshot": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 312 只真实行情；oracle HTTP 对拍：结构性 0 差异；实时行情 updated_at 随腾讯源刷新，瞬时差异",
+    "note": ""
+  },
+  "GET /api/crypto/snapshot": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 CoinLore + Gate 真实行情；oracle HTTP 对拍：结构性 0 差异；实时行情 market_cap=live*csupply 末位随 Gate 源刷新，瞬时差异",
+    "note": ""
+  },
+  "GET /api/xuanxue/industries": {
+    "status": "VERIFIED",
+    "test": "冒烟 115 项总表 / wx=火 39 项 / 非法 wx 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/xuanxue/calendar": {
+    "status": "VERIFIED",
+    "test": "冒烟 2026-09-24 全字段；非法/缺日期 422；oracle HTTP 对拍 0 差异",
+    "note": "与 lunar_python oracle 对拍 8 组干支/建除"
+  },
+  "GET /api/xuanxue/calendar/month": {
+    "status": "VERIFIED",
+    "test": "冒烟 2026-12 → 31 天，2026-12-24 与 oracle 完全一致；非法 month 422；oracle HTTP 对拍：合法 month=202612 0 差异；非法 month=2026-12 源返回 500，Rust 返回 422（Q-011）",
+    "note": ""
+  },
+  "GET /api/xuanxue/stock/{date}": {
+    "status": "VERIFIED",
+    "test": "冒烟 20261204 共 36 只；wx=火 18；无池 404；000066 量比 1.71/5日涨幅 21.53 与手工核算一致；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/xuanxue/daily": {
+    "status": "VERIFIED",
+    "test": "冒烟 20261204 与 Python oracle 全字段一致；无池 404；非法日期 422；oracle HTTP 对拍 0 差异",
+    "note": "与 Python daily_signal 输出逐字段对拍通过"
+  },
+  "GET /api/xuanxue/daily/{date}": {
+    "status": "VERIFIED",
+    "test": "冒烟 20261204 与 Python oracle 全字段一致；无池 404；非法日期 422；oracle HTTP 对拍 0 差异",
+    "note": "与 Python daily_signal 输出逐字段对拍通过"
+  },
+  "GET /api/xuanxue/backtest": {
+    "status": "VERIFIED",
+    "test": "冒烟 days=3 end=20261204 三日回测行；days=0 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/xuanxue/predict": {
+    "status": "VERIFIED",
+    "test": "Python oracle 全字段对拍 4 日期（20261204/20261103/20260924/20260615）0 差异；cargo test xuanxue；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/xuanxue/settle": {
+    "status": "VERIFIED",
+    "test": "Python oracle 全字段对拍 4 日期 0 差异（含 hits/hit_rate/每行开高低收涨幅）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  }
+}

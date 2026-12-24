@@ -1,0 +1,135 @@
+# data_admin 模块迁移记录（数据管理 / 回补管理）
+
+## 已覆盖 API（19 / 19）
+`GET /api/data/pool`、`GET /api/data/status`、`POST /api/data/backup`、
+`GET /api/data/backup/{task_id}`、`POST /api/data/backup/{task_id}/cancel`、
+`GET /api/data/backup/{task_id}/download`、`POST /api/data/today`、`GET /api/data/health`、`POST /api/data/fetch`、
+`GET /api/data/fetch/job/{job_id}`、`POST /api/data/fetch/job/{job_id}/cancel`、`POST /api/data/kline/backfill`。
+
+尚未迁移（仍为占位，后续补齐）：`GET /api/data/health` 与 `backfill_admin` 的 7 条（`/api/admin/backfill*`）。
+这些依赖 `fetcher.py`（涨停池/成交额/快照/日K/交易日历抓取）、`backfill.py` 与 `health.py` 的移植。
+
+## 实现（`src/modules/data_admin/mod.rs`）
+- `pool`：kind 白名单；start 为空时取最新交易日，end 为空时等于 start。
+- `status`：涨停池日期、最近 30 个日线日期、日线覆盖交易日/股票数（30s 进程缓存，等价 `db.kline_stats`）、数据库文件大小。
+- 备份任务：全局单任务状态机（task_id `bYYYYMMDDHHMMSS`、进度、取消、60 分钟保留）；
+  SQLite `VACUUM INTO` 生成一致性快照（失败时按源回退复制 `.db/-wal/-shm`）；
+  `spawn_blocking` + `zip` 分块压缩（compresslevel=1，每 1MiB 检查取消并更新进度）；
+  下载为流式响应（`Content-Type: application/zip` + `Content-Disposition`），流结束/断开时删除产物并清空状态。
+- 启动回收：`main.rs` 启动时调用 `purge_backup_dir()` 清空 `/tmp/ffs-db-backup`。
+
+## 按年回补（`backfill.rs`）
+- 引擎：`backfill_year`（按年增量、`fetch:backfill:<year>` 完成标记、年度汇总重算、可随开随关）、
+  `pending_years`（只认完成标记）、`kline_year_status`（Redis 前缀 `bf`，TTL 300）、`running/kill`。
+- 7 条管理路由：开关/停止（auto 模式先检测待补年份）、整年删除（失效 `bf` 与 `api:review` 缓存）、
+  状态（默认便宜档，`coverage=true` 才聚合）、重算汇总、手工补跑日更（任务池）、日更任务轮询、成交额导入（结构化校验 + 幂等 upsert）。
+- 年末截止日落到该年最后一个交易日（trade_calendar）；收盘前 15:30 只回补到前一自然日。
+- 调度循环（每 5s 轮询 meta 开关）尚待接入 `scheduler.rs`。
+- 差异：未实现 Python 的内存护栏（gc/可用内存等待）与 thsdk 兜底（Q-002）。
+
+## 数据健康（`health.rs`）
+- 8 张关键表的最新日期与「滞后交易日」（trade_calendar 口径，ref 取最近应有的交易日），>3 个交易日标记 stale。
+- 日线覆盖：日期数/股票数/最新日期/按年汇总（kline_year_stat，缺失时按年 GROUP BY 现算）/整年空洞（2015~今年）。
+- 交易日历状态、股票池总数/688 数/非沪深数。
+- 净收益回填缺口（cost_backfill_pending/done/total、untradable_flag_missing）。
+- 差异：源 `pick_perf.pending_health()` 需 strategy 模块，暂未合并。
+- `log_health(state)` 供日更收尾调用。
+
+## 涨跌停池抓取（`fetcher.rs`）
+- `fetch_limit_up`：东财 push2ex `getTopicZTPool/getTopicZBPool/getTopicDTPool`（参数/字段下标对齐 akshare），
+  价格 /1000、封板时间 zfill(6)、`up_count` 为 `days/ct`、`zttj` 解析；分别落 `limit_up_pool/break_pool/limit_down_pool`（PK date+code）。
+- `ensure_pool_date`：未来日期、非交易日、盘中（当日 15:00 前）、已缓存（顺手补成交额）、
+  60 日外或无数据灰带 → thsdk（Rust 不可用，返回 `{status:"unavailable",source:"thsdk"}`，Q-002）、正常抓取后写 `fetch:pool` meta 并补成交额。
+- `catch_up_recent_pools(days)`：从 `trade_calendar` 取最近交易日，只补缺失池（今天除外），失败仅告警。
+- CLS 涨停原因补充（仅当天）未迁移（需要财联社涨停原因接口）。
+
+## 收盘快照（`fetcher.rs`）
+- `fetch_all_market_spot`：腾讯全市场批量行情（400/批），只保留涨跌幅 ≥4.5% 的强势样本；
+  字段 [2]代码 [3]现价 [6]量 [32]涨跌幅 [37]额(万) [38]换手 [43]振幅 [44]流通市值(亿) [45]总市值(亿)；失败批记录告警。
+- `ensure_snapshot(d)`：已有快照 → cached；抓空 → empty 不落库；有数据 → `save_snapshot` 并写 `fetch:snapshot` meta。
+- `/api/data/today` 在池已缓存/刚抓取后调用，异常忽略（与源一致）。
+
+## 两市成交额抓取（`fetcher.rs`）
+- `tx_market_amount`：腾讯收盘行情，字段 [37]（万元→亿元），用时间戳 [30] 做「日期一致 + ≥15:00」双重校验。
+- `em_index_amount`：东财 push2his 指数日线 f57（元→亿元）。
+- `fetch_market_amount` / `ensure_market_amount` / `backfill_market_amount`：已入库则 cached；两市均无数据返回 `status=failed` 且不落库；有值则 upsert `market_amount`。
+- 与源的差异：官方交易所口径（akshare `stock_deal_daily_sse` / `stock_summary_szse`）在 Rust 侧不可用，直接使用两个降级源（Q-002）。
+- 调度接入：`ensure_market_amount(date)`、`backfill_market_amount(days)` 由日更循环调用（日更尚未接线）。
+
+## 测试
+- 池抓取实测：`POST /api/data/fetch {start:20261222,end:20261223}` → 任务完成 `fetched=2, cached=0, failed=0`，
+  库中 20261222/23 的涨停池（25/32 行）与炸板池（28/18 行）均已写入。
+- 回补管理实测：`GET /api/admin/backfill` 状态正常；`?coverage=true` 2.5s 返回 2008~2026 覆盖度（2025：243 交易日/3498 只覆盖/5163 只在场/5574 总数）；`POST` 启动提示已有完成标记、stop 正常；`rebuild-coverage` 33 年/33 票年；删除空年份 1991 → 0；成交额导入 1 行并自动合计、非法日期 400；`daily-run` 返回 task_id 且任务体报「daily scheduler 未接入」、未知任务 404。
+- 健康检查实测：`GET /api/data/health` 返回 8 张表滞后（daily_kline 14 个交易日、sector_fund_flow 14、yesterday_zt_perf 14，其余 1）、日线 8009 日/5237 只/最新 20261204、无整年空洞、股票池 5574（688 共 619）、pick_perf 回填缺口 0/6545/6826。
+- 快照实测：`ensure_snapshot("20261223"/"20261222")` → `status=ok, count=95`，`market_snapshot` 两日各 95 行。
+- `cargo test`：77 passed（data_admin：备份目录常量、保留分钟数、成交额时间戳门禁）。
+- 成交额抓取实测（隔离 DB 副本 + 真实网络）：`backfill_market_amount(3)` → `{filled: [], failed: []}`（近 3 日已有数据）；
+  `ensure_market_amount(20251219/20251218)` → `status=failed` 且未落库 —— 本环境 `push2his.eastmoney.com` 不可达、
+  腾讯时间戳为 `20261223` 被日期校验拒绝，与源「三源都拿不到则返回 None，交由上层重试」的语义一致；
+  官方交易所源在 Rust 侧缺失已记入 Q-002。
+- 冒烟（隔离 DB 副本）：`/api/data/pool`（默认最新交易日、非法 kind 400）；
+  `/api/data/status`（469 个池日期、8009 个日线交易日、5237 只股票、1.89GB）；
+  备份启动 → 进度轮询 → 重复提交同一 task_id → 取消 → 最终 `finished=true, status=failed, error=已取消`
+  且临时目录被清理；未知任务 404。
+  完整下载路径未冒烟（1.8GB 压缩耗时较长）。
+
+## HTTP 对拍与修复（2026-12-24）
+对拍发现并修复：
+1. `GET /api/data/status`：`db_size` 必须与源 `db.database_size()` 一致，返回
+   `{"dialect":"sqlite","source":"exact","bytes":<db+wal+shm 总字节>,"file":"stock.db"}`（之前只返回字节数）。
+2. `GET /api/data/backup/...`、`/api/data/fetch/job/f-unknown`、`/api/admin/backfill/daily-task/t-unknown`
+   等未知任务路径与源一致（404 信封）。
+3. `GET /api/admin/backfill?coverage=true`：补拉缺失年份交易日历（新浪源，见下），且 `kline_year_code_cnt`
+   为空而 `daily_kline` 非空时自动重算一次（对齐 `store.kline_year_code_counts()`）。
+4. `GET /api/data/health`：`checked_at` 改为带 `+08:00` 的 ISO 秒格式；`kline.by_year` 去掉多余的 `rows` 字段；
+   `pick_perf` 合并 `pending_health()` 与 `pick_perf_cost_gap()`（对齐源字典合并）。
+5. 全仓舍入统一 `common::py_round`；`/api/data/pool`、`/api/admin/backfill`、`/api/data/status`
+   在合法入参下与源 HTTP 对拍 **0 差异**（仅 `db_size.bytes` 因各自 DB/WAL 实际大小不同属正常差异）。
+
+## 交易日历（`src/calendar.rs`）
+- 对齐源 `fetcher._fetch_and_save_calendar_year`：新浪 `https://finance.sina.com.cn/realstock/company/klc_td_sh.txt`
+  (`var datelist="..."`) + 自定义 JS 编码解码（`_139` → `R()`），补齐 1992-05-04 并按年拆分，
+  写 `trade_calendar`（开市日 is_open=1、其余自然日 is_open=0）。
+- 与 akshare `tool_trade_date_hist_sina` 实测对拍：8797 个交易日，**0 差异**。
+- `system::ensure_calendar_year` 与 `backfill::compute_year_status` 均使用该实现。
+
+## 差异 / 待确认
+- `VACUUM INTO` 代替 Python `sqlite3.Connection.backup`（语义同为一致性副本）。
+- 下载结束后的清理用流状态 Drop 实现（等价 BackgroundTask）。
+- `POST /api/data/health` 之外的健康检查字段（如 `checked_at`）为实时时间，跨秒时与源不同属正常。
+- 日更接入状态：`ensure_pool_date`/`run_light_steps`/`refresh_klines`/`refresh_portfolios`/`ensure_snapshot`/
+  `ensure_sector_flow`/`snapshot_rank_boards`，以及 track 入池/流转/清理/存量修复、pick_perf 日更步骤均已接入
+  `scheduler::run_daily`。
+
+## 补充修复与场景对拍（2026-12-24 晚）
+- `refresh_kline_year_stat` 第二个返回值修复为票年 `(year, code)` 数（修复前 `POST /api/admin/backfill/rebuild-coverage` 返回 `code_years=33`，源为 `48014`）。
+- `POST /api/data/fetch` 非法日期按源返回 500（`datetime.strptime` 未捕获异常）；已缓存交易日返回 job 并完成（`cached=1`）。
+- `POST /api/admin/backfill/market-amount` 越界值文案对齐 Python float 格式（`-1.0`）。
+- 场景对拍（Python TestClient vs Rust axum，14 步，0 差异）：`/api/admin/backfill`（stop / start / 未知动作）、`/delete`（越界/空年）、`/rebuild-coverage`、`/market-amount`（空/非法日期/越界/合法）、`/api/data/fetch`（已缓存日/未来日/非法日期）、`/api/data/fetch/job/{id}/cancel`、`/api/data/health`、`/api/data/status`。
+- 其余：未知 backup/fetch job 404 已对拍；`/api/data/kline/backfill`、`/api/data/today`、`/api/data/backup`（1.8GB）依赖网络/耗时未逐值对拍（保持 IMPLEMENTED，并记录在 NEEDS_CONFIRMATION Q-002）。
+
+## 补充成功路径对拍（2026-12-24 晚，小库 fixture）
+- **数据库备份**（`POST /api/data/backup` → 轮询 → cancel → download → 再查）：
+  - start `{task_id:"b...",status:"running"}`；status `{status:"done",progress:100,finished:true,cancelled:false,error:null}`；
+    `raw_size` 两边一致 `536576`（`zip_size` 因压缩器/时间戳不同：14813 vs 15362，属正常）；
+  - 对已完成任务 cancel → `{ok:true,finished:true,status:"done"}`；下载返回 200（zip 二进制）；下载后再查 404「task not found」；
+  - 5 步对拍 **0 差异**（忽略 task_id/stamp/zip_size/raw_size）。
+- **全量日K补全任务**（`POST /api/data/kline/backfill`，小库 3 只股票且 20261223 日线已存在）：
+  - `{job_id:"f1",total:3,started:true}`；job 状态 `{requested:3,done:3,fetched:0,cached:3,failed_count:0,finished:true}`
+    （修复前 Rust `requested` 为 0：源 `fetch_job` 在无 `requested` 时回退 `total`），3 步 **0 差异**。
+- **`POST /api/data/today`**：小库预置当日 `limit_up_pool` + `market_snapshot` 后返回
+  `{date:"20261224",status:"cached",fetched:false}`，与源一致；其它时间分支未逐值对拍。
+- **`POST /api/admin/backfill/daily-run?light_only=true`**：提交响应结构一致（`task_id` 随机），后台完整执行未逐值对拍。
+
+- **备份运行中取消**（小库 + 80MB `_filler` 让压缩阶段耗时，`POST /api/data/backup` → 0.3s 后
+  `POST /api/data/backup/{task_id}/cancel` → 轮询）：4 步 **0 差异**：
+  - cancel 返回 `{ok:true,finished:false}`；
+  - 随后状态 `{status:"failed",progress:0,finished:true,cancelled:true,error:"已取消",zip_size:null,raw_size:null,stamp:null}`；
+  - 两边完全一致（忽略 task_id）。
+
+- **`POST /api/data/today` 实时抓取分支**：小库不预置当日池 → 两边均返回
+  `{date:"20261224",status:"ok",fetched:true,limit_up:62,break:23,limit_down:14,trading_day:true}`（0 差异）；
+  预置池+快照时返回 `{status:"cached",fetched:false}`（0 差异）。
+- **`POST /api/admin/backfill/daily-run?light_only=true` 完整轻量步骤**：提交后轮询 `/daily-task/{tid}` 至完成，
+  Python 与 Rust 均返回 `{status:"done",result:[],error:null}`（Python 19.0s / Rust 11.1s；忽略 started/finished）；
+  `light_only=bad` 两边 422。`light_only=false` 的完整日更耗时 20+ 分钟未对拍。

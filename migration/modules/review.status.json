@@ -1,0 +1,27 @@
+{
+  "GET /api/review/dates": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/review/overview": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/review/emotion": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/review/ladder": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/review/sector": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  }
+}

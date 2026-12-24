@@ -1,0 +1,32 @@
+{
+  "POST /api/game/new": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍：固定 code=600519、days=30、warm_start=5 创建任务，任务结果快照与源一致（task_id 为随机值，正常不同）",
+    "note": ""
+  },
+  "GET /api/game/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 轮询返回 done + 快照；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/game/{sid}/action": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（predict；非法 predict 400「纯判断仅支持 预测涨/跌 或 结束」）",
+    "note": ""
+  },
+  "GET /api/game/history": {
+    "status": "VERIFIED",
+    "test": "冒烟 分页 + metrics；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/game/{sid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 详情；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "DELETE /api/game/{sid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（deleted=1；删除后详情 404「训练不存在」）",
+    "note": ""
+  }
+}

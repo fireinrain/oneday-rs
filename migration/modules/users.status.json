@@ -1,0 +1,32 @@
+{
+  "GET /api/users": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/users/options/roles": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/users": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍（Rust HTTP vs Python TestClient，同一 DB）：创建成功返回 200 与 _safe 用户字段（email 转小写、display_name 去空格、role_label 正确）；重复用户名/邮箱 409、密码过短 400「密码至少 6 位」、非法角色 400「角色不合法」均一致",
+    "note": "created_at 为当前时间，两次请求间自然不同"
+  },
+  "PUT /api/users/{uid}": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍：更新 display_name/email/role/status 返回 200 且字段一致；非法角色 400；不存在用户 404「用户不存在」",
+    "note": ""
+  },
+  "DELETE /api/users/{uid}": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍：删除返回 {code:0,data:null,message:\"已删除\"}；重复删除 404「用户不存在」；内置超管/当前登录用户/最后一名超管保护逻辑与源一致",
+    "note": ""
+  },
+  "PUT /api/users/{uid}/password": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍：重置密码返回 200「密码已重置，该用户需重新登录」并吊销该用户全部会话；密码短于 6 位 400「密码至少 6 位」",
+    "note": ""
+  }
+}

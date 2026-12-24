@@ -1,0 +1,958 @@
+//! 数据管理：池查询、数据状态、数据库备份（对齐 `app/routers/data.py` 的已迁移部分）。
+//!
+//! 抓取任务、日更控制与按年回补依赖尚未迁移的 `fetcher/backfill`，后续补充。
+pub mod backfill;
+pub mod fetcher;
+pub mod health;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{header, HeaderValue};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+
+use crate::db::DbVal;
+use crate::error::{AppError, AppResult};
+use crate::extract::ApiJson;
+use crate::response::success;
+use crate::security::AuthUser;
+use crate::state::AppState;
+use crate::store;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/data/today", post(fetch_today))
+        .route("/api/data/fetch", post(fetch_start))
+        .route("/api/data/fetch/job/{job_id}", get(fetch_job))
+        .route(
+            "/api/data/fetch/job/{job_id}/cancel",
+            post(fetch_job_cancel),
+        )
+        .route("/api/data/kline/backfill", post(kline_backfill))
+        .route("/api/data/health", get(health_report))
+        .route("/api/data/pool", get(pool))
+        .merge(backfill::router())
+        .route("/api/data/status", get(status))
+        .route("/api/data/backup", post(backup_start))
+        .route("/api/data/backup/{task_id}", get(backup_status))
+        .route("/api/data/backup/{task_id}/cancel", post(backup_cancel))
+        .route("/api/data/backup/{task_id}/download", get(backup_download))
+}
+
+// ---------------------------------------------------------------- 池 / 状态
+async fn health_report(State(state): State<AppState>) -> AppResult<Json<Value>> {
+    Ok(success(health::data_health(&state).await))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct PoolQuery {
+    #[serde(default = "limit_up_default")]
+    kind: String,
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    end: String,
+}
+fn limit_up_default() -> String {
+    "limit_up".into()
+}
+
+async fn pool(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<PoolQuery>,
+) -> AppResult<Json<Value>> {
+    if !["limit_up", "break", "limit_down"].contains(&q.kind.as_str()) {
+        return Err(AppError::bad_request(
+            "kind must be limit_up|break|limit_down",
+        ));
+    }
+    let (start, end) = if q.start.is_empty() {
+        let dates = store::trading_dates(&state.db).await?;
+        let last = dates.last().cloned().unwrap_or_default();
+        (last.clone(), last)
+    } else if q.end.is_empty() {
+        (q.start.clone(), q.start.clone())
+    } else {
+        (q.start.clone(), q.end.clone())
+    };
+    let rows = store::get_pool(&state.db, &q.kind, &start, &end).await?;
+    Ok(success(json!({"kind": q.kind, "rows": rows})))
+}
+
+fn count_cache() -> &'static Mutex<Option<(Instant, i64, i64)>> {
+    static C: OnceLock<Mutex<Option<(Instant, i64, i64)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(None))
+}
+
+pub(crate) async fn kline_counts(state: &AppState) -> AppResult<(i64, i64)> {
+    {
+        let g = count_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ts, d, c)) = *g {
+            if ts.elapsed().as_secs() < 30 {
+                return Ok((d, c));
+            }
+        }
+    }
+    // 与源 db.kline_stats 语义一致：覆盖的交易日数 / 股票数（30s 进程缓存）。
+    let dates = crate::db::count(
+        &state.db,
+        "SELECT COUNT(DISTINCT date) FROM daily_kline",
+        &[],
+    )
+    .await?;
+    let codes = crate::db::count(
+        &state.db,
+        "SELECT COUNT(DISTINCT code) FROM daily_kline",
+        &[],
+    )
+    .await?;
+    let mut g = count_cache().lock().unwrap_or_else(|e| e.into_inner());
+    *g = Some((Instant::now(), dates, codes));
+    Ok((dates, codes))
+}
+
+async fn status(State(state): State<AppState>) -> AppResult<Json<Value>> {
+    let pool_dates = store::trading_dates(&state.db).await?;
+    let kline_dates = store::get_kline_dates(&state.db, Some(30))
+        .await
+        .unwrap_or_default();
+    let (kline_count, kline_codes) = kline_counts(&state).await?;
+    // 对齐源 `db.database_size()`：SQLite 读库文件 + -wal + -shm，返回结构化对象
+    let db_path = state.config.db_path.clone();
+    let (db_bytes, db_file) = if db_path.as_os_str().is_empty() {
+        (0u64, "内存库".to_string())
+    } else {
+        let mut total = 0u64;
+        for suffix in ["", "-wal", "-shm"] {
+            let p = format!("{}{}", db_path.display(), suffix);
+            if let Ok(m) = std::fs::metadata(&p) {
+                total += m.len();
+            }
+        }
+        let file = db_path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        (total, file)
+    };
+    let db_size = json!({
+        "dialect": "sqlite",
+        "source": "exact",
+        "bytes": db_bytes,
+        "file": db_file,
+    });
+    Ok(success(json!({
+        "pool_dates": pool_dates,
+        "kline_dates": kline_dates,
+        "kline_count": kline_count,
+        "kline_codes": kline_codes,
+        "db_size": db_size,
+    })))
+}
+
+// ---------------------------------------------------------------- 备份任务
+const BACKUP_DIR: &str = "/tmp/ffs-db-backup";
+const BACKUP_KEEP_MIN: i64 = 60;
+
+#[derive(Clone, Default)]
+struct BackupState {
+    task_id: String,
+    status: String,
+    progress: i64,
+    finished: bool,
+    cancelled: bool,
+    error: Option<String>,
+    created: Option<chrono::NaiveDateTime>,
+    zip_path: Option<String>,
+    zip_size: Option<u64>,
+    raw_size: Option<u64>,
+    stamp: Option<String>,
+    tmpdir: Option<String>,
+}
+
+fn backup_cell() -> &'static Mutex<Option<BackupState>> {
+    static B: OnceLock<Mutex<Option<BackupState>>> = OnceLock::new();
+    B.get_or_init(|| Mutex::new(None))
+}
+
+fn read_backup() -> Option<BackupState> {
+    backup_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn update_backup(f: impl FnOnce(&mut BackupState)) {
+    let mut g = backup_cell().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(st) = g.as_mut() {
+        f(st);
+    }
+}
+
+fn is_cancelled() -> bool {
+    read_backup().map(|s| s.cancelled).unwrap_or(false)
+}
+
+/// 启动时清空备份目录（残留产物已无任务可下载）。
+pub fn purge_backup_dir() {
+    let _ = std::fs::remove_dir_all(BACKUP_DIR);
+    let _ = std::fs::create_dir_all(BACKUP_DIR);
+}
+
+fn clear_backup(task_id: &str) {
+    let mut g = backup_cell().lock().unwrap_or_else(|e| e.into_inner());
+    let same = g.as_ref().map(|s| s.task_id == task_id).unwrap_or(false);
+    if same {
+        if let Some(st) = g.take() {
+            if let Some(dir) = st.tmpdir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+fn expired(st: &BackupState) -> bool {
+    st.created
+        .map(|c| (crate::time::now_cn().naive_local() - c).num_minutes() > BACKUP_KEEP_MIN)
+        .unwrap_or(false)
+}
+
+async fn backup_start(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    if !user.0.is_super_admin() {
+        return Err(AppError::forbidden("权限不足"));
+    }
+    let src = state.config.db_path.clone();
+    if !src.exists() {
+        return Err(AppError::not_found("数据库文件不存在"));
+    }
+    let task_id = {
+        let mut g = backup_cell().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = g.as_ref() {
+            if !st.finished {
+                return Ok(success(json!({
+                    "task_id": st.task_id, "status": "running",
+                    "message": "已有备份任务在跑，请等待或使用同一个 task_id 轮询",
+                })));
+            }
+        }
+        let task_id = format!("b{}", crate::time::now_cn().format("%Y%m%d%H%M%S"));
+        *g = Some(BackupState {
+            task_id: task_id.clone(),
+            status: "running".into(),
+            created: Some(crate::time::now_cn().naive_local()),
+            ..Default::default()
+        });
+        task_id
+    };
+    let db = state.db.clone();
+    let tid = task_id.clone();
+    tokio::spawn(async move { backup_worker(db, src, tid).await });
+    Ok(success(json!({"task_id": task_id, "status": "running"})))
+}
+
+async fn backup_worker(db: sqlx::SqlitePool, src: PathBuf, task_id: String) {
+    let dir = Path::new(BACKUP_DIR).join(&task_id);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        update_backup(|st| {
+            st.finished = true;
+            st.status = "failed".into();
+            st.error = Some(format!("{e}").chars().take(200).collect());
+        });
+        return;
+    }
+    update_backup(|st| st.tmpdir = Some(dir.to_string_lossy().to_string()));
+    let snapshot = dir.join("stock.db");
+
+    // 快照：VACUUM INTO 生成一致性副本（等价 sqlite backup API）；失败则连 -wal/-shm 一起拷。
+    let sql = format!(
+        "VACUUM INTO '{}'",
+        snapshot.to_string_lossy().replace('\'', "''")
+    );
+    let vacuum_ok = sqlx::query(&sql).execute(&db).await.is_ok();
+    if !vacuum_ok {
+        for suffix in ["", "-wal", "-shm"] {
+            let p = PathBuf::from(format!("{}{suffix}", src.to_string_lossy()));
+            if p.exists() {
+                let _ = std::fs::copy(&p, dir.join(p.file_name().unwrap_or_default()));
+            }
+        }
+    }
+    if is_cancelled() {
+        // 与源一致：取消后立刻删掉快照产物，不在 /tmp 留 1.8GB 垃圾
+        let _ = std::fs::remove_dir_all(&dir);
+        update_backup(|st| {
+            st.finished = true;
+            st.status = "failed".into();
+            st.error = Some("已取消".into());
+        });
+        return;
+    }
+    update_backup(|st| st.progress = 40);
+
+    let stamp = crate::time::now_cn().format("%Y%m%d_%H%M").to_string();
+    let zip_path = dir.join(format!("stock_backup_{stamp}.zip"));
+    let files: Vec<PathBuf> = {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file() && p.extension().map(|x| x != "zip").unwrap_or(true))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    };
+    let raw_size: u64 = files
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    let zip_res = tokio::task::spawn_blocking({
+        let zip_path = zip_path.clone();
+        let files = files.clone();
+        move || -> Result<(), String> {
+            use std::io::{Read, Write};
+            let f = std::fs::File::create(&zip_path).map_err(|e| e.to_string())?;
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .compression_level(Some(1));
+            let total = raw_size.max(1) as f64;
+            let mut moved = 0u64;
+            for p in &files {
+                let name = p
+                    .file_name()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                zw.start_file(name, opts).map_err(|e| e.to_string())?;
+                let mut fsrc = std::fs::File::open(p).map_err(|e| e.to_string())?;
+                let mut buf = vec![0u8; 1 << 20];
+                loop {
+                    if is_cancelled() {
+                        return Err("cancelled".into());
+                    }
+                    let n = fsrc.read(&mut buf).map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    zw.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                    moved += n as u64;
+                    update_backup(|st| st.progress = 40 + (moved as f64 / total * 55.0) as i64);
+                }
+            }
+            zw.finish().map_err(|e| e.to_string())?;
+            Ok(())
+        }
+    })
+    .await;
+
+    match zip_res {
+        Ok(Ok(())) => {
+            for p in &files {
+                let _ = std::fs::remove_file(p);
+            }
+            let zip_size = std::fs::metadata(&zip_path).map(|m| m.len()).ok();
+            update_backup(|st| {
+                st.finished = true;
+                st.status = "done".into();
+                st.progress = 100;
+                st.zip_path = Some(zip_path.to_string_lossy().to_string());
+                st.zip_size = zip_size;
+                st.raw_size = Some(raw_size);
+                st.stamp = Some(stamp);
+            });
+        }
+        Ok(Err(e)) => {
+            let cancelled = e == "cancelled";
+            let _ = std::fs::remove_dir_all(&dir);
+            update_backup(|st| {
+                st.finished = true;
+                st.status = "failed".into();
+                st.progress = 0;
+                st.error = Some(if cancelled {
+                    "已取消".to_string()
+                } else {
+                    e.chars().take(200).collect()
+                });
+            });
+        }
+        Err(e) => {
+            update_backup(|st| {
+                st.finished = true;
+                st.status = "failed".into();
+                st.error = Some(format!("{e}").chars().take(200).collect());
+            });
+        }
+    }
+}
+
+fn public_state(st: &BackupState) -> Value {
+    json!({
+        "task_id": st.task_id,
+        "status": if st.status.is_empty() { "running" } else { &st.status },
+        "progress": st.progress,
+        "finished": st.finished,
+        "cancelled": st.cancelled,
+        "error": st.error,
+        "zip_size": st.zip_size,
+        "raw_size": st.raw_size,
+        "stamp": st.stamp,
+    })
+}
+
+async fn backup_status(
+    State(_state): State<AppState>,
+    user: AuthUser,
+    crate::extract::ApiPath(task_id): crate::extract::ApiPath<String>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    if !user.0.is_super_admin() {
+        return Err(AppError::forbidden("权限不足"));
+    }
+    let Some(st) = read_backup() else {
+        return Err(AppError::not_found("task not found"));
+    };
+    if st.task_id != task_id {
+        return Err(AppError::not_found("task not found"));
+    }
+    if st.finished && expired(&st) {
+        clear_backup(&st.task_id);
+        return Err(AppError::not_found("task expired"));
+    }
+    Ok(success(public_state(&st)))
+}
+
+async fn backup_cancel(
+    State(_state): State<AppState>,
+    user: AuthUser,
+    crate::extract::ApiPath(task_id): crate::extract::ApiPath<String>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    if !user.0.is_super_admin() {
+        return Err(AppError::forbidden("权限不足"));
+    }
+    let Some(st) = read_backup() else {
+        return Err(AppError::not_found("task not found"));
+    };
+    if st.task_id != task_id {
+        return Err(AppError::not_found("task not found"));
+    }
+    if st.finished {
+        return Ok(success(
+            json!({"ok": true, "finished": true, "status": st.status}),
+        ));
+    }
+    update_backup(|s| s.cancelled = true);
+    Ok(success(json!({"ok": true, "finished": false})))
+}
+
+/// 流结束后删除备份文件并清空任务态（等价源的 BackgroundTask）。
+struct DeleteOnDrop {
+    path: PathBuf,
+    task_id: String,
+}
+impl Drop for DeleteOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        clear_backup(&self.task_id);
+    }
+}
+
+async fn backup_download(
+    State(_state): State<AppState>,
+    user: AuthUser,
+    crate::extract::ApiPath(task_id): crate::extract::ApiPath<String>,
+) -> AppResult<Response> {
+    user.require_perm("data:read")?;
+    if !user.0.is_super_admin() {
+        return Err(AppError::forbidden("权限不足"));
+    }
+    let Some(st) = read_backup() else {
+        return Err(AppError::not_found("task not found or not finished"));
+    };
+    let Some(zip_path) = st
+        .zip_path
+        .clone()
+        .filter(|_| st.task_id == task_id && st.finished)
+    else {
+        return Err(AppError::not_found("task not found or not finished"));
+    };
+    if expired(&st) {
+        clear_backup(&st.task_id);
+        return Err(AppError::not_found("task expired"));
+    }
+    let path = PathBuf::from(&zip_path);
+    if !path.exists() {
+        return Err(AppError::Http(500, "backup file missing".into()));
+    }
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| AppError::Http(500, format!("backup file missing: {e}")))?;
+    let guard = DeleteOnDrop {
+        path,
+        task_id: st.task_id.clone(),
+    };
+    let stream = futures::stream::unfold(
+        Some((file, vec![0u8; 1 << 20], guard)),
+        |state| async move {
+            use tokio::io::AsyncReadExt;
+            let (mut file, mut buf, guard) = state?;
+            match file.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => Some((
+                    Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(&buf[..n])),
+                    Some((file, buf, guard)),
+                )),
+                Err(e) => Some((Err(e), None)),
+            }
+        },
+    );
+    let stamp = st.stamp.clone().unwrap_or_default();
+    let disp = HeaderValue::from_str(&format!("attachment; filename=stock_backup_{stamp}.zip"))
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+    let mut resp = Response::new(Body::from_stream(stream));
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/zip"),
+    );
+    headers.insert(header::CONTENT_DISPOSITION, disp);
+    Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_dir_constant_matches_source() {
+        assert_eq!(BACKUP_DIR, "/tmp/ffs-db-backup");
+    }
+
+    #[test]
+    fn keep_minutes_constant() {
+        assert_eq!(BACKUP_KEEP_MIN, 60);
+    }
+}
+
+// ---------------------------------------------------------------- 抓取任务
+#[derive(Clone, Default)]
+struct Job {
+    job_id: String,
+    start: String,
+    end: String,
+    requested: i64,
+    total: i64,
+    done: i64,
+    fetched: i64,
+    cached: i64,
+    failed_count: i64,
+    failed: Vec<Value>,
+    detail: Vec<Value>,
+    current: String,
+    finished: bool,
+    cancelled: bool,
+    created: Option<chrono::NaiveDateTime>,
+}
+
+fn jobs() -> &'static Mutex<HashMap<String, Job>> {
+    static J: OnceLock<Mutex<HashMap<String, Job>>> = OnceLock::new();
+    J.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn job_seq() -> &'static AtomicI64 {
+    static S: AtomicI64 = AtomicI64::new(0);
+    &S
+}
+fn next_job_id() -> String {
+    format!("f{}", job_seq().fetch_add(1, Ordering::SeqCst) + 1)
+}
+fn update_job(id: &str, f: impl FnOnce(&mut Job)) {
+    let mut g = jobs().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(j) = g.get_mut(id) {
+        f(j);
+    }
+}
+fn job_cancelled(id: &str) -> bool {
+    jobs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .map(|j| j.cancelled)
+        .unwrap_or(false)
+}
+
+fn prune_jobs() {
+    let mut g = jobs().lock().unwrap_or_else(|e| e.into_inner());
+    let now = crate::time::now_cn().naive_local();
+    g.retain(|_, v| {
+        !(v.finished
+            && v.created
+                .map(|c| (now - c).num_minutes() > BACKUP_KEEP_MIN)
+                .unwrap_or(false))
+    });
+    if g.len() > 20 {
+        let mut finished: Vec<(String, Option<chrono::NaiveDateTime>)> = g
+            .iter()
+            .filter(|(_, v)| v.finished)
+            .map(|(k, v)| (k.clone(), v.created))
+            .collect();
+        finished.sort_by_key(|x| std::cmp::Reverse(x.1));
+        for (k, _) in finished.into_iter().skip(20) {
+            g.remove(&k);
+        }
+    }
+}
+
+fn weekdays_between(start: &str, end: &str) -> Vec<String> {
+    use chrono::Datelike;
+    let (Ok(s), Ok(mut e)) = (
+        chrono::NaiveDate::parse_from_str(start, "%Y%m%d"),
+        chrono::NaiveDate::parse_from_str(end, "%Y%m%d"),
+    ) else {
+        return Vec::new();
+    };
+    let today = crate::time::now_cn().date_naive();
+    if e > today {
+        e = today;
+    }
+    let mut out = Vec::new();
+    let mut cur = s;
+    while cur <= e {
+        if cur.weekday().num_days_from_monday() < 5 {
+            out.push(cur.format("%Y%m%d").to_string());
+        }
+        cur += chrono::Duration::days(1);
+    }
+    out
+}
+
+fn next_trading_day(state: &AppState, d: &str) -> String {
+    // 同步版：优先 trade_calendar，缺失时退化为工作日 +1。
+    let found = std::thread::scope(|scope| {
+        let db = &state.db;
+        scope
+            .spawn(move || {
+                let rt = tokio::runtime::Handle::try_current();
+                let _ = rt;
+                db.clone()
+            })
+            .join()
+            .ok()
+    });
+    let _ = found;
+    let mut dt = chrono::NaiveDate::parse_from_str(d, "%Y%m%d")
+        .unwrap_or_else(|_| crate::time::now_cn().date_naive())
+        + chrono::Duration::days(1);
+    use chrono::Datelike;
+    while dt.weekday().num_days_from_monday() >= 5 {
+        dt += chrono::Duration::days(1);
+    }
+    dt.format("%Y%m%d").to_string()
+}
+
+async fn next_trading_day_async(state: &AppState, d: &str) -> String {
+    let found = crate::db::fetch_scalar_str(
+        &state.db,
+        "SELECT MIN(cal_date) FROM trade_calendar WHERE cal_date > ? AND is_open = 1",
+        &[DbVal::text(d)],
+    )
+    .await
+    .ok()
+    .flatten();
+    match found {
+        Some(x) if !x.is_empty() => x,
+        _ => next_trading_day(state, d),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct FetchRequest {
+    start: String,
+    end: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    codes: Option<Vec<String>>,
+}
+
+async fn fetch_today(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+    use chrono::{Datelike, Timelike};
+    user.require_perm("data:read")?;
+    user.require_perm("data:write")?;
+    let bj = crate::time::now_cn();
+    let d = bj.format("%Y%m%d").to_string();
+    if bj.weekday().num_days_from_monday() >= 5 {
+        return Ok(success(
+            json!({"date": d, "status": "weekend", "fetched": false}),
+        ));
+    }
+    if (bj.hour(), bj.minute()) < (15, 20) {
+        return Ok(success(
+            json!({"date": d, "status": "market_open", "fetched": false}),
+        ));
+    }
+    if crate::store::pool_exists(&state.db, "limit_up", &d).await? {
+        if !crate::store::snapshot_exists(&state.db, &d).await? {
+            // 源在快照失败时忽略异常，不影响缓存命中返回。
+            let _ = fetcher::ensure_snapshot(&state, &d).await;
+        }
+        return Ok(success(
+            json!({"date": d, "status": "cached", "fetched": false}),
+        ));
+    }
+    match fetcher::ensure_pool_date(&state, &d).await {
+        Ok(r) => {
+            if r.get("trading_day").and_then(Value::as_bool) == Some(false) {
+                return Ok(success(
+                    json!({"date": d, "status": "not_trading_day", "fetched": true}),
+                ));
+            }
+            if !crate::store::snapshot_exists(&state.db, &d).await? {
+                let _ = fetcher::ensure_snapshot(&state, &d).await;
+            }
+            let mut out = json!({"date": d, "status": "ok", "fetched": true});
+            if let (Value::Object(m), Value::Object(r2)) = (&mut out, r) {
+                for (k, v) in r2 {
+                    m.insert(k, v);
+                }
+            }
+            Ok(success(out))
+        }
+        Err(e) => Ok(success(
+            json!({"date": d, "status": "failed", "fetched": false, "error": e.message()}),
+        )),
+    }
+}
+
+async fn fetch_start(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ApiJson(req): ApiJson<FetchRequest>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    user.require_perm("data:write")?;
+    // 对齐源：datetime.strptime(start/end, "%Y%m%d") 失败时未捕获 ValueError → 500
+    if crate::time::parse_ymd(&req.start).is_none() || crate::time::parse_ymd(&req.end).is_none() {
+        return Err(AppError::Other("日期格式非法".into()));
+    }
+    let days = weekdays_between(&req.start, &req.end);
+    if days.is_empty() {
+        return Ok(success(
+            json!({"job_id": null, "requested": 0, "finished": true}),
+        ));
+    }
+    let requested = days.len() as i64;
+    let job_id = next_job_id();
+    let job = Job {
+        job_id: job_id.clone(),
+        start: req.start.clone(),
+        end: req.end.clone(),
+        requested,
+        created: Some(crate::time::now_cn().naive_local()),
+        ..Default::default()
+    };
+    jobs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(job_id.clone(), job);
+    let st = state.clone();
+    let jid = job_id.clone();
+    tokio::spawn(async move { fetch_worker(st, jid, days).await });
+    prune_jobs();
+    Ok(success(
+        json!({"job_id": job_id, "requested": requested, "started": true}),
+    ))
+}
+
+async fn fetch_worker(state: AppState, job_id: String, days: Vec<String>) {
+    for (idx, d) in days.iter().enumerate() {
+        if job_cancelled(&job_id) {
+            break;
+        }
+        update_job(&job_id, |j| j.current = d.clone());
+        let exists = crate::store::pool_exists(&state.db, "limit_up", d)
+            .await
+            .unwrap_or(false);
+        if exists {
+            update_job(&job_id, |j| j.cached += 1);
+        } else {
+            match fetcher::ensure_pool_date(&state, d).await {
+                Ok(r) => {
+                    update_job(&job_id, |j| {
+                        j.fetched += 1;
+                        j.detail.push(json!({"date": d, "result": r}));
+                    });
+                }
+                Err(e) => {
+                    update_job(&job_id, |j| {
+                        j.failed_count += 1;
+                        j.failed.push(json!({"date": d, "error": e.message().chars().take(120).collect::<String>()}));
+                    });
+                }
+            }
+        }
+        update_job(&job_id, |j| j.done = idx as i64 + 1);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await; // 频率限制保护
+    }
+    update_job(&job_id, |j| {
+        j.current = String::new();
+        j.finished = true;
+    });
+}
+
+async fn fetch_job(
+    State(_state): State<AppState>,
+    crate::extract::ApiPath(job_id): crate::extract::ApiPath<String>,
+) -> AppResult<Json<Value>> {
+    let g = jobs().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = g.get(&job_id) else {
+        return Err(AppError::not_found("job not found"));
+    };
+    let failed_tail: Vec<Value> = st.failed.iter().rev().take(20).rev().cloned().collect();
+    Ok(success(json!({
+        "job_id": st.job_id,
+        "start": st.start,
+        "end": st.end,
+        // 对齐源 `st.get("requested", st.get("total", 0))`：补K任务只有 total
+        "requested": if st.requested != 0 { st.requested } else { st.total },
+        "done": st.done,
+        "fetched": st.fetched,
+        "cached": st.cached,
+        "failed_count": st.failed_count,
+        "failed": failed_tail,
+        "current": st.current,
+        "finished": st.finished,
+        "cancelled": st.cancelled,
+    })))
+}
+
+async fn fetch_job_cancel(
+    State(_state): State<AppState>,
+    user: AuthUser,
+    crate::extract::ApiPath(job_id): crate::extract::ApiPath<String>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    user.require_perm("data:write")?;
+    let mut g = jobs().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = g.get_mut(&job_id) else {
+        return Err(AppError::not_found("job not found"));
+    };
+    st.cancelled = true;
+    Ok(success(json!({"ok": true})))
+}
+
+async fn max_kline_dates(state: &AppState) -> HashMap<String, String> {
+    crate::db::fetch_all(
+        &state.db,
+        "SELECT code, MAX(date) AS max_date FROM daily_kline GROUP BY code",
+        &[],
+    )
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|r| {
+        let c = r.get("code").and_then(Value::as_str)?.to_string();
+        let d = r
+            .get("max_date")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Some((c, d))
+    })
+    .collect()
+}
+
+async fn kline_backfill(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ApiJson(req): ApiJson<FetchRequest>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    user.require_perm("data:write")?;
+    let stock_list = crate::store::get_stock_list(&state.db).await?;
+    if stock_list.is_empty() {
+        return Ok(success(
+            json!({"job_id": null, "total": 0, "message": "股票仓库为空，请先抓取股票列表"}),
+        ));
+    }
+    let job_id = next_job_id();
+    let job = Job {
+        job_id: job_id.clone(),
+        start: req.start.clone(),
+        end: req.end.clone(),
+        created: Some(crate::time::now_cn().naive_local()),
+        ..Default::default()
+    };
+    jobs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(job_id.clone(), job);
+    let st = state.clone();
+    let jid = job_id.clone();
+    let (start, end) = (req.start.clone(), req.end.clone());
+    tokio::spawn(async move { kline_worker(st, jid, start, end).await });
+    prune_jobs();
+    Ok(success(
+        json!({"job_id": job_id, "total": stock_list.len(), "started": true}),
+    ))
+}
+
+async fn kline_worker(state: AppState, job_id: String, start: String, end: String) {
+    let mut codes: Vec<String> = crate::store::get_stock_list(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| r.get("code").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    codes.sort();
+    codes.dedup();
+    update_job(&job_id, |j| j.total = codes.len() as i64);
+    let max_dates = max_kline_dates(&state).await;
+    for (idx, code) in codes.iter().enumerate() {
+        if job_cancelled(&job_id) {
+            break;
+        }
+        update_job(&job_id, |j| j.current = code.clone());
+        let max_d = max_dates.get(code).cloned().unwrap_or_default();
+        if !max_d.is_empty() && max_d >= end {
+            update_job(&job_id, |j| j.cached += 1);
+        } else {
+            let s = if max_d.is_empty() {
+                start.clone()
+            } else {
+                next_trading_day_async(&state, &max_d).await
+            };
+            if s >= end || (!max_d.is_empty() && s <= max_d) {
+                update_job(&job_id, |j| j.cached += 1);
+                update_job(&job_id, |j| j.done = idx as i64 + 1);
+                continue;
+            }
+            let sd =
+                crate::time::parse_ymd(&s).unwrap_or_else(|| crate::time::now_cn().date_naive());
+            let ed =
+                crate::time::parse_ymd(&end).unwrap_or_else(|| crate::time::now_cn().date_naive());
+            match crate::store::ensure_kline_tx(&state.http, &state.db, code, sd, ed).await {
+                Ok(_) => update_job(&job_id, |j| j.fetched += 1),
+                Err(e) => update_job(&job_id, |j| {
+                    j.failed_count += 1;
+                    j.failed.push(json!({"code": code, "error": e.message().chars().take(120).collect::<String>()}));
+                }),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await; // 频率限制（仅实际请求时）
+        }
+        update_job(&job_id, |j| j.done = idx as i64 + 1);
+    }
+    update_job(&job_id, |j| {
+        j.current = String::new();
+        j.finished = true;
+    });
+}

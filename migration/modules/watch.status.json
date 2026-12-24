@@ -1,0 +1,92 @@
+{
+  "GET /api/watchlist": {
+    "status": "VERIFIED",
+    "test": "cargo test watch + 手工冒烟 /api/watchlist?with_quote=false&with_pct=false；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/watchlist": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（新增 + 重复添加幂等 + 非法 code 400）",
+    "note": ""
+  },
+  "POST /api/watchlist/import": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（groups + rows 导入）",
+    "note": ""
+  },
+  "DELETE /api/watchlist": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（ids 批量删除）",
+    "note": ""
+  },
+  "DELETE /api/watchlist/{wid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "PUT /api/watchlist/{wid}/alerts": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（6 个提醒字段）",
+    "note": ""
+  },
+  "GET /api/watchlist/quote": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 腾讯批量行情；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/watchlist/groups": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 真实库分组返回；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/watchlist/groups": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（建组；重名 400）",
+    "note": ""
+  },
+  "PUT /api/watchlist/groups/{gid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "DELETE /api/watchlist/groups/{gid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/watchlist/groups/{gid}/items": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "DELETE /api/watchlist/groups/{gid}/items/{wid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/zengzt/pool": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 真实库分档输出；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/cb-volume/pool": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 真实库 656 行分档输出；oracle HTTP 对拍 0 差异",
+    "note": "懒补全依赖东财 clist"
+  },
+  "POST /api/cb-volume/backfill": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍（同一 DB 副本，Python TestClient vs Rust axum）0 差异：POST /api/cb-volume/backfill?days=10 → 两边均 {status:\"ok\", date:\"20261224\", detected:117, saved:117}；落库 cb_volume_pool 行集合与源完全一致。已补东财 datacenter-web 兜底源（akshare bond_cb_list_em 等价），并修复缺失报价(\"-\")过滤差异；days=abc 422 已对齐",
+    "note": "上游可达性未做端到端"
+  },
+  "GET /api/us-market/snapshot": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 312 只真实行情；oracle HTTP 对拍：结构性 0 差异；实时行情 updated_at 随腾讯源刷新，瞬时差异",
+    "note": ""
+  },
+  "GET /api/crypto/snapshot": {
+    "status": "VERIFIED",
+    "test": "手工冒烟 CoinLore + Gate 真实行情；oracle HTTP 对拍：结构性 0 差异；实时行情 market_cap=live*csupply 末位随 Gate 源刷新，瞬时差异",
+    "note": ""
+  }
+}

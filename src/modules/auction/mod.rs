@@ -1,0 +1,516 @@
+//! 集合竞价：当日快照采集、环比/量比、AQS v2 评分、历史验证（对齐 `app/auction.py`）。
+pub mod aqs;
+pub mod snapshot;
+pub mod store;
+pub mod upstream;
+pub mod validation;
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use axum::extract::State;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use crate::db::RowMap;
+use crate::error::AppResult;
+use crate::extract::ApiQuery;
+use crate::response::success;
+use crate::security::AuthUser;
+use crate::state::AppState;
+
+use self::aqs::{coverage, filter_kept, fv, is_complete, value_f};
+use self::store as astore;
+
+pub const QUOTE_HM: (&str, &str) = ("0925", "0929");
+pub const KEEP_DAYS: i64 = 120;
+pub const MIN_COVERAGE: f64 = 0.97;
+const RETRY_SEC: i64 = 30;
+const MAX_ATTEMPTS: i64 = 4;
+const META_RETRY: &str = "auction:retry:";
+const META_ATTEMPTS: &str = "auction:attempts:";
+const META_QUALITY: &str = "auction:quality:";
+pub const DAY_KEY: &str = "auction:day:";
+pub const DAY_TTL: u64 = 23 * 3600 + 30 * 60;
+
+pub const SORT_KEYS: [&str; 38] = [
+    "code",
+    "name",
+    "price",
+    "gap_pct",
+    "vol",
+    "amount",
+    "amount_mv_pct",
+    "amount_ffmv_pct",
+    "turnover",
+    "volume_ratio",
+    "vol_chg_pct",
+    "amount_chg_pct",
+    "gap_chg_pp",
+    "vol_vs5",
+    "vol_vs5_n",
+    "vol_vs5_shrunk",
+    "aqs_score",
+    "aqs_pct",
+    "aqs_rank",
+    "aqs_decile",
+    "gap_norm_pct",
+    "ret_1d",
+    "ret_3d",
+    "ret_5d",
+    "ret_10d",
+    "ret_20d",
+    "close_vs_ma5",
+    "dist_20d_high",
+    "excess_ret_5d",
+    "limit_up_streak",
+    "volatility_10d",
+    "volatility_20d",
+    "board_gap_pct",
+    "industry_gap_pct",
+    "prev_gap_pct",
+    "prev_vol",
+    "prev_amount",
+    "industry",
+];
+
+static FFS_CACHE: OnceLock<Mutex<(String, HashMap<String, f64>)>> = OnceLock::new();
+
+fn ffs_cache() -> &'static Mutex<(String, HashMap<String, f64>)> {
+    FFS_CACHE.get_or_init(|| Mutex::new((String::new(), HashMap::new())))
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/auction/snapshot", get(snapshot_route))
+        .route("/api/auction/dates", get(dates_route))
+        .route("/api/auction/history", get(history_route))
+        .route("/api/auction/validation", get(validation_route))
+        .route("/api/auction/capture", post(capture_route))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SnapshotQuery {
+    #[serde(default)]
+    date: String,
+    #[serde(default = "gap_default")]
+    sort: String,
+    #[serde(default = "limit_default")]
+    limit: String,
+    #[serde(default = "desc_default")]
+    order: String,
+}
+fn gap_default() -> String {
+    "gap_pct".into()
+}
+fn limit_default() -> String {
+    300.to_string()
+}
+fn desc_default() -> String {
+    "desc".into()
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct HistoryQuery {
+    #[serde(default = "limit_default")]
+    limit: String,
+}
+#[derive(Debug, Deserialize, Default)]
+struct ValidationQuery {
+    #[serde(default = "max_dates_default")]
+    max_dates: String,
+}
+fn max_dates_default() -> String {
+    120.to_string()
+}
+#[derive(Debug, Deserialize, Default)]
+struct CaptureQuery {
+    #[serde(default)]
+    date: String,
+    #[serde(default)]
+    force: Option<String>,
+}
+
+async fn snapshot_route(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ApiQuery(q): ApiQuery<SnapshotQuery>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    let limit = crate::extract::pydantic_int("limit", &q.limit)?;
+    let kwargs = json!({"date": q.date, "sort": q.sort, "limit": limit, "order": q.order});
+    crate::modules::common::cached_ok(&state, "api:auction", "snapshot", kwargs, 60, || async {
+        snapshot::snapshot(&state, &q.date, &q.sort, limit, &q.order).await
+    })
+    .await
+}
+
+async fn dates_route(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    crate::modules::common::cached_ok(&state, "api:auction", "dates", json!({}), 300, || async {
+        Ok(dates(&state).await)
+    })
+    .await
+}
+
+async fn history_route(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ApiQuery(q): ApiQuery<HistoryQuery>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    let limit = crate::extract::pydantic_int("limit", &q.limit)?;
+    crate::modules::common::cached_ok(
+        &state,
+        "api:auction",
+        "history",
+        json!({"limit": limit}),
+        300,
+        || async { history(&state, limit).await },
+    )
+    .await
+}
+
+async fn validation_route(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ApiQuery(q): ApiQuery<ValidationQuery>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    let max_dates = crate::extract::pydantic_int("max_dates", &q.max_dates)?;
+    crate::modules::common::cached_ok(
+        &state,
+        "api:auction",
+        "validation",
+        json!({"max_dates": max_dates}),
+        300,
+        || async { validation::validation(&state, max_dates).await },
+    )
+    .await
+}
+
+async fn capture_route(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ApiQuery(q): ApiQuery<CaptureQuery>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:write")?;
+    let force = crate::extract::pydantic_bool_opt("force", q.force.as_deref())?.unwrap_or(false);
+    let r = capture(&state, Some(&q.date), force).await?;
+    Ok(success(r))
+}
+
+// ---------------------------------------------------------------- 读接口辅助
+pub async fn dates(state: &AppState) -> Value {
+    let ds = astore::call_auction_dates(state).await.unwrap_or_default();
+    json!({"dates": ds, "latest": ds.last()})
+}
+
+pub async fn history(state: &AppState, limit: i64) -> AppResult<Value> {
+    let cap = limit.clamp(1, 500);
+    let have: std::collections::HashSet<String> = astore::call_auction_daily_stat_dates(state)
+        .await?
+        .into_iter()
+        .collect();
+    let missing: Vec<String> = astore::call_auction_dates(state)
+        .await?
+        .into_iter()
+        .filter(|d| !have.contains(d))
+        .collect();
+    if !missing.is_empty() {
+        match astore::rebuild_call_auction_daily_stats(state, &missing).await {
+            Ok(n) => tracing::info!("竞价按日汇总回补 {n} 天（明细有快照但汇总缺失）"),
+            Err(e) => tracing::error!("竞价按日汇总回补失败，历史走势可能缺最近几天：{e}"),
+        }
+    }
+    let rows = astore::call_auction_daily_stats(state, cap).await?;
+    let latest = rows
+        .last()
+        .and_then(|r| r.get("date").cloned())
+        .unwrap_or(Value::Null);
+    Ok(json!({"items": rows, "latest": latest}))
+}
+
+pub async fn read_quality(state: &AppState, d: &str) -> Option<Value> {
+    let raw = crate::db::get_meta(&state.db, &format!("{META_QUALITY}{d}"))
+        .await
+        .ok()
+        .flatten()?;
+    if raw.is_empty() {
+        return None;
+    }
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(v @ Value::Object(_)) => Some(v),
+        _ => None,
+    }
+}
+
+pub async fn attempts(state: &AppState, d: &str) -> i64 {
+    crate::db::get_meta(&state.db, &format!("{META_ATTEMPTS}{d}"))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|x| x.parse::<i64>().ok())
+        .unwrap_or(0)
+        .max(0)
+}
+
+/// 当日自由流通股本映射（进程内按日缓存，失败返回空表）。
+pub async fn free_float_shares(state: &AppState, d: &str) -> HashMap<String, f64> {
+    {
+        let guard = ffs_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.0 == d && !guard.1.is_empty() {
+            return guard.1.clone();
+        }
+    }
+    let got = upstream::fetch_free_float_shares(state).await;
+    if !got.is_empty() {
+        let mut guard = ffs_cache().lock().unwrap_or_else(|e| e.into_inner());
+        *guard = (d.to_string(), got.clone());
+    }
+    got
+}
+
+/// 清理过期快照（保留 120 天），由调度器每日调用。
+pub async fn prune_once(state: &AppState, d: &str) -> AppResult<u64> {
+    let deleted = astore::prune_call_auction_snapshot(state, KEEP_DAYS).await?;
+    if deleted > 0 {
+        tracing::info!("竞价快照 {d} 清理过期 {deleted} 行（保留 {KEEP_DAYS} 天）");
+    }
+    Ok(deleted)
+}
+
+async fn refresh_daily_stat(state: &AppState, d: &str, rows: &[RowMap]) {
+    let stat = aqs::daily_stat_of(d, rows);
+    if let Err(e) = astore::save_call_auction_daily_stat(state, &[stat]).await {
+        tracing::error!("竞价按日汇总 {d} 写入失败（快照已落库，历史走势稍后可回补）：{e}");
+    }
+}
+
+fn parse_iso(s: &str) -> Option<chrono::NaiveDateTime> {
+    chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S")
+        .ok()
+        .or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .ok()
+                .map(|x| x.naive_local())
+        })
+}
+
+// ---------------------------------------------------------------- 采集
+pub async fn capture(state: &AppState, date_: Option<&str>, force: bool) -> AppResult<Value> {
+    let now = crate::time::now_cn();
+    let today = now.format("%Y%m%d").to_string();
+    let d = date_
+        .filter(|x| !x.is_empty())
+        .unwrap_or(&today)
+        .to_string();
+    if d != today {
+        return Ok(json!({
+            "date": d, "status": "unsupported", "count": 0,
+            "message": "免费行情只有当下快照，历史日期无法补抓（需 Tushare 付费接口）",
+        }));
+    }
+    if crate::db::get_fetch_meta(&state.db, &d, "call_auction")
+        .await?
+        .is_some()
+        && !force
+    {
+        return Ok(json!({"date": d, "status": "cached", "count": 0, "message": "今日已采集"}));
+    }
+    if !force {
+        if let Some(raw) = crate::db::get_meta(&state.db, &format!("{META_RETRY}{d}")).await? {
+            if !raw.is_empty() {
+                if let Some(until) = parse_iso(&raw) {
+                    if now.naive_local() < until {
+                        return Ok(
+                            json!({"date": d, "status": "retry_later", "count": 0, "message": "上次采集不完整，冷却中"}),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let attempts = attempts(state, &d).await + 1;
+    crate::db::set_meta(
+        &state.db,
+        &format!("{META_ATTEMPTS}{d}"),
+        &attempts.to_string(),
+    )
+    .await?;
+    let started = Instant::now();
+    let (raw, dead, total) = upstream::fetch_call_auction_spot(state).await;
+    let fetched = raw.len();
+    let (mut kept, stale, outside) = filter_kept(raw, &d, QUOTE_HM);
+
+    // 自由流通市值 = 自由流通股本 × 竞价价；缺股本的票留 None。
+    let ffs = if kept.is_empty() {
+        HashMap::new()
+    } else {
+        free_float_shares(state, &d).await
+    };
+    let mut n_ffmv = 0usize;
+    for r in kept.iter_mut() {
+        let shares = r
+            .get("code")
+            .and_then(Value::as_str)
+            .and_then(|c| ffs.get(c))
+            .copied();
+        let price = fv(r, "price");
+        match (shares.filter(|s| *s != 0.0), price.filter(|p| *p > 0.0)) {
+            (Some(sh), Some(p)) => {
+                r.insert("free_float_mv".into(), json!(sh * p));
+                n_ffmv += 1;
+            }
+            _ => {
+                r.insert("free_float_mv".into(), Value::Null);
+            }
+        }
+    }
+
+    let mut stamps: Vec<String> = kept
+        .iter()
+        .filter_map(|r| {
+            r.get("captured_at")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    stamps.sort();
+    let cov = coverage(kept.len(), total);
+    let stats = json!({
+        "fetched": fetched,
+        "kept": kept.len(),
+        "total": total,
+        "coverage": cov,
+        "stale_date": stale,
+        "outside_window": outside,
+        "dead_batches": dead.len(),
+        "free_float_mv": n_ffmv,
+        "fetch_sec": crate::modules::common::py_round(started.elapsed().as_secs_f64(), 1),
+        "ts_min": stamps.first().cloned(),
+        "ts_max": stamps.last().cloned(),
+        "attempt": attempts,
+    });
+
+    let mut n = 0usize;
+    if !kept.is_empty() {
+        n = astore::save_call_auction_snapshot(state, &kept).await?;
+        refresh_daily_stat(state, &d, &kept).await;
+        state.cache.invalidate_prefix("api:auction").await;
+        state
+            .cache
+            .invalidate_prefix(&format!("{DAY_KEY}{d}"))
+            .await;
+    }
+    crate::db::set_meta(&state.db, &format!("{META_QUALITY}{d}"), &stats.to_string()).await?;
+    if !kept.is_empty() {
+        if let Ok(payload) = snapshot::snapshot_all(state, &d).await {
+            set_day_cache(state, &d, &payload).await;
+        }
+    }
+
+    let ok = !kept.is_empty() && is_complete(cov, MIN_COVERAGE);
+    if ok {
+        crate::db::set_fetch_meta(&state.db, &d, "call_auction").await?;
+        crate::db::set_meta(&state.db, &format!("{META_RETRY}{d}"), "").await?;
+        crate::db::set_meta(&state.db, &format!("{META_ATTEMPTS}{d}"), "0").await?;
+        tracing::info!(
+            "竞价快照 {d} 落库 {n} 行，覆盖 {}%",
+            crate::modules::common::py_round(cov.unwrap_or(0.0) * 100.0, 1)
+        );
+        return Ok(merged(
+            json!({"date": d, "status": "ok", "count": n}),
+            &stats,
+        ));
+    }
+
+    let status = if kept.is_empty() { "empty" } else { "degraded" };
+    let final_attempt = attempts >= MAX_ATTEMPTS;
+    let message = if final_attempt {
+        crate::db::set_fetch_meta(&state.db, &d, "call_auction").await?;
+        crate::db::set_meta(&state.db, &format!("{META_RETRY}{d}"), "").await?;
+        "已达重试上限，今日快照不完整（见覆盖率）".to_string()
+    } else {
+        let delay = RETRY_SEC * attempts.min(3);
+        let until = (now + chrono::Duration::seconds(delay))
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string();
+        crate::db::set_meta(&state.db, &format!("{META_RETRY}{d}"), &until).await?;
+        if !kept.is_empty() {
+            "覆盖率不足 97%".to_string()
+        } else {
+            "行情时间戳不在 9:25~9:30 窗口，或全部停牌/无竞价成交".to_string()
+        }
+    };
+    tracing::warn!(
+        "竞价快照 {d} {status}：有效 {}/{total}，失败批 {}，第 {attempts} 次{}",
+        kept.len(),
+        dead.len(),
+        if final_attempt {
+            "（收尾）"
+        } else {
+            "（将重试）"
+        }
+    );
+    Ok(merged(
+        json!({"date": d, "status": status, "count": n, "message": message}),
+        &stats,
+    ))
+}
+
+/// `{...base, **stats}`：stats 覆盖同名键。
+fn merged(base: Value, stats: &Value) -> Value {
+    let mut m = match base {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    if let Value::Object(s) = stats {
+        for (k, v) in s {
+            m.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(m)
+}
+
+// ---------------------------------------------------------------- 当日缓存
+pub async fn get_day_cache(state: &AppState, d: &str) -> Option<Value> {
+    state.cache.get_json(&format!("{DAY_KEY}{d}")).await
+}
+
+pub async fn set_day_cache(state: &AppState, d: &str, payload: &Value) {
+    state
+        .cache
+        .set_json(&format!("{DAY_KEY}{d}"), payload, DAY_TTL)
+        .await;
+}
+
+/// 读或构建某日完整结果（含 AQS 与全部列表），缓存 23h30m。
+pub async fn day_snapshot(state: &AppState, d: &str) -> AppResult<Value> {
+    if let Some(cached) = get_day_cache(state, d).await {
+        return Ok(cached);
+    }
+    let payload = snapshot::snapshot_all(state, d).await?;
+    set_day_cache(state, d, &payload).await;
+    Ok(payload)
+}
+
+/// 供测试/调度：把 `_f` 语义（有限浮点）暴露为公共函数。
+pub fn finite(v: Option<&Value>) -> Option<f64> {
+    value_f(v)
+}
+
+/// 调度器 09:26~09:29 每 20s 调用：抓当日竞价快照（meta 保证每日只成功一次）。
+pub async fn scheduled_capture(state: &AppState) -> AppResult<Value> {
+    capture(state, None, false).await
+}
+
+/// 热榜循环内每日一次的竞价快照清理（与采集成功与否无关）。
+pub async fn scheduled_prune(state: &AppState) -> AppResult<u64> {
+    let today = crate::time::today_ymd();
+    prune_once(state, &today).await
+}

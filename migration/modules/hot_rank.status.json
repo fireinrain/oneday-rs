@@ -1,0 +1,52 @@
+{
+  "GET /api/hot-rank/live": {
+    "status": "VERIFIED",
+    "test": "冒烟 三平台实时抓取（limit=2）+ 上一档名次差；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/hot-rank/capture": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（limit=1 → ts/time/ths/dfcf/tgb 完全一致）；limit=0 422 已另测",
+    "note": "公开路由与源一致"
+  },
+  "GET /api/hot-rank/intraday": {
+    "status": "VERIFIED",
+    "test": "冒烟 600519 分时；缺 code → 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/hot-rank/snapshots": {
+    "status": "VERIFIED",
+    "test": "冒烟 快照时间倒序；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/hot-rank/history": {
+    "status": "VERIFIED",
+    "test": "冒烟 最新档三平台各 12 行 + prev 名次差；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/hot-rank/trend": {
+    "status": "VERIFIED",
+    "test": "冒烟 空轨迹结构 + source 校验；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/hot-rank/evolution": {
+    "status": "VERIFIED",
+    "test": "冒烟 24 档 / 16 只股票的演化序列；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/indices/minute": {
+    "status": "VERIFIED",
+    "test": "冒烟 4 大指数真实分时（242 点/只）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/indices/kline": {
+    "status": "VERIFIED",
+    "test": "冒烟 30 日上证日K；oracle HTTP 对拍：合法入参 0 差异；非法 days=5 状态码同为 422，文案不同（Q-004）",
+    "note": ""
+  },
+  "GET /api/sentiment/index": {
+    "status": "VERIFIED",
+    "test": "冒烟 AShareHub sent_idx 真实序列 + Redis 缓存；oracle HTTP 对拍 0 差异",
+    "note": ""
+  }
+}

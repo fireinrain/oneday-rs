@@ -1,0 +1,30 @@
+services:
+  app:
+    build: .
+    image: oneday-rs:latest
+    container_name: oneday-rs
+    ports:
+      - "9988:8000"
+    volumes:
+      # 数据目录持久化（SQLite 库 data/stock.db、缓存、THS 会话）
+      - ./data:/app/data
+      # 每日报告：直接读仓库里的 md
+      - ./stock-report:/app/stock-report
+    environment:
+      - TZ=Asia/Shanghai
+      - FFS_BASE_DIR=/app
+      - FFS_BIND=0.0.0.0:8000
+      - STOCK_DATA_DIR=/app/data
+      - STOCK_REPORT_DIR=/app/stock-report
+      - NATIONALTM_MOCK=true
+      - THS_SESSION_DIR=/app/data/thsdk
+      # 镜像内自带 Redis（Alpine + redis-server），由 docker-entrypoint.sh 启动；
+      # 如需改用外部 Redis：EMBED_REDIS=0 并设置 REDIS_URL=redis://host:6379/0
+      - EMBED_REDIS=1
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8000/api/health"]
+      interval: 300s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped

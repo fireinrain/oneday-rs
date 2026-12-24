@@ -1,0 +1,54 @@
+# auction 模块迁移记录（集合竞价）
+
+## 覆盖 API（5 条）
+- `GET /api/auction/snapshot?date=&sort=gap_pct&limit=300&order=desc`（data:read，@cached 60s，ns `api:auction`）
+- `GET /api/auction/dates`（data:read，@cached 300s）
+- `GET /api/auction/history?limit=120`（data:read，@cached 300s）
+- `GET /api/auction/validation?max_dates=120`（data:read，@cached 300s）
+- `POST /api/auction/capture?date=&force=false`（data:write）
+
+## 代码结构（`src/modules/auction/`）
+- `aqs.rs`：`auction_logic.py` 的纯逻辑完整移植 —— 9:25~9:29 行情时间戳过滤、覆盖率/完整性门禁、有快照交易日回退、空值沉底排序（aqs_score 额外沉底不可排名/非候选）、按日汇总、AQS v2（竞价信号 60 + 历史 40 − 风险 ≤40，中性先验填充、rankable/tradable/candidate、blockers、同分位/十分位/排名）、历史特征 `price_features`、涨跌停价与一字板判定、MFE/MAE、Spearman IC 与验证汇总。
+- `store.rs`：call_auction_snapshot / call_auction_daily_stat 读写、按日 GROUP BY 回补、120 天清理，以及 get_kline_dates / get_kline_series_many / stock_industry 批量查询。
+- `upstream.rs`：腾讯全市场竞价报价（400/批、8 并发、重试与失败批记录）+ 东财 F10 自由流通股本（分页上限 12、按 code 取最新）。
+- `snapshot.rs`：`_assemble_items`（环比、量比、5 日均量、板块/行业中位数、超额收益、AQS 批量）+ `_snapshot_all`（质量 meta、市场环境、按日缓存 23h30m）+ 排序截断。
+- `validation.rs`：T 收盘入场 / T+1 收盘出场、统一成本（0.302% 往返）、剔除不可交易/一字板/缺日线，输出按日 IC、分位组合、候选表现。
+- 采集 `capture`：行情时间戳窗口、覆盖率 97% 门禁、退避重试（30s×attempt，最多 4 次）、meta 质量记录、缓存前缀失效（`api:auction` 与 `auction:day:<date>`）、自由流通市值换算。
+
+## 缓存
+见上表；另 `auction:day:<date>` 完整结果缓存 23h30m（Redis），与源一致。
+
+## 调度/集成导出
+- `auction::scheduled_capture(state) -> AppResult<Value>`：09:26~09:29 每 20s（交易日、meta 未完成时）。
+- `auction::scheduled_prune(state) -> AppResult<u64>`：热榜循环内每日一次清理（120 天）。
+- `auction::prune_once(state, d)`、`capture(state, date, force)`、`day_snapshot(state, d)`、`snapshot_all(state, d)`。
+- `src/scheduler.rs` 已接入：竞价采集循环、竞价每日清理、可转债凌晨补扫（01:00，每交易日最多 3 次，命中 0 日视为失败）。
+
+## 数据库
+`migrations/001_schema.sql` 追加了源运行期建表 `call_auction_daily_stat`（date/count/avg_gap/gap_up/gap_down/total_amount/total_vol，date 主键）。
+
+## 测试
+- `cargo test auction`：19 个单元测试通过（窗口过滤、覆盖率、历史日、排序沉底、按日汇总、分段打分、涨跌停价、历史特征只用过去 K 线、AQS 固定分母/标记、批量分位、Spearman、验证汇总、成本后收益、上游字段解析）。
+- 冒烟（隔离 DB 副本，真实 7 个竞价快照日）：
+  - `/dates` → 7 个日期；`/snapshot?limit=2` → 完整 AQS v2 字段（约 7s 冷构建后走缓存）；
+  - `/history?limit=5` → 按日汇总；`/validation?max_dates=2` → `days=2, samples=2021, ic_mean=0.176, ic_positive_rate=100`（约 10s）；
+  - `/capture`（当前 01:5x，非竞价窗口）→ `status=empty`，`stale_date=5557`（全部行情时间戳非当日窗口），未写快照，符合源语义。
+
+## 差异 / 待确认
+- 自由流通股本依赖东财 F10；失败时该维度缺失（与源一致）。
+- 昨涨停表现/市场环境依赖 review 引擎（已迁移）。
+- 真实 9:25~9:29 窗口的采集需在交易时段验证（当前冒烟只能验证拒绝路径）。
+- 舍入已统一为 `common::py_round`（Python 银行家舍入）；校验文案已对齐 Pydantic（validation 场景 0 差异）。
+
+## 补充对拍（2026-12-24 晚）
+- `POST /api/auction/capture?date=20260101` → `{date:"20260101",status:"unsupported",count:0,message:...}` 与源完全一致；
+  `force=bad` → 422 一致。
+- 当日非窗口时段 `POST /api/auction/capture`（小库 1 只股票）：两边均返回
+  `{date,status:"empty",count:0,message:"行情时间戳不在 9:25~9:30 窗口，或全部停牌/无竞价成交",
+  fetched:1,kept:0,total:1,coverage:0.0,stale_date:0,outside_window:1,dead_batches:0,free_float_mv:0,
+  ts_min:null,ts_max:null,attempt:1}`（忽略 `fetch_sec` 耗时字段），**0 差异**。
+- `meta` 分支对拍（小库 fixture，均 0 差异）：
+  - `fetch:call_auction:<today>` 已存在 → `{date,status:"cached",count:0,message:"今日已采集"}`；
+  - `auction:retry:<today>` 未到期 → `{date,status:"retry_later",count:0,message:"上次采集不完整，冷却中"}`；
+  - 无 meta 的当日非窗口时段 → `{status:"empty",fetched:1,kept:0,total:1,outside_window:1,attempt:1}`。
+- 仅真实 09:25~09:30 窗口成功采集分支依赖交易时段，未在本次实测（状态保持 IMPLEMENTED）。

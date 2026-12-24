@@ -1,0 +1,22 @@
+{
+  "GET /api/reports/days": {
+    "status": "VERIFIED",
+    "test": "cargo test report + 冒烟 62 天/183 份；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/reports/days/{date}": {
+    "status": "VERIFIED",
+    "test": "冒烟 200/400/404；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/reports/content": {
+    "status": "VERIFIED",
+    "test": "冒烟 content 元数据 + 路径穿越 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/reports/search": {
+    "status": "VERIFIED",
+    "test": "冒烟 关键词命中 180 份 / limit 截断 / date_hits 全集；oracle HTTP 对拍 0 差异",
+    "note": ""
+  }
+}

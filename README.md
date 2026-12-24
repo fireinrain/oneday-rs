@@ -1,0 +1,155 @@
+# 日盈一个点 · oneday-rs
+
+A 股复盘与选股回测系统，由原 Python FastAPI 项目（`fight-for-stock`）迁移至 **Rust + axum 0.8**。
+接口契约、权限模型、SQLite schema、Redis 缓存协议、后台调度任务与原实现保持兼容（原 Python 为行为 oracle）。
+
+## 技术栈
+
+- **Web**：axum 0.8 + tower-http（request-id、trace、gzip、可选 CORS、timeout 300s、body limit 16MiB、catch-panic）
+- **认证**：全站登录门禁（`/api/*` 除 `/api/health`、`/api/ready`、`/api/docs`、`/api/openapi.json`、`/api/auth/{login,logout,me}` 外均需登录），
+  PBKDF2 密码哈希 + 7 天会话，登录失败限流（同 (IP,账号) 5 次 / 同 IP 20 次 / 15 分钟）
+- **异步运行时**：tokio
+- **数据库**：sqlx 0.8（SQLite，启动时幂等执行 `migrations/001_schema.sql`，兼容存量 `data/stock.db`）
+- **缓存**：Redis（`redis` crate，保留原 `api/cache.py` key/TTL/single-flight/前缀失效/降级协议；Redis 不可用时自动降级直查）
+- **HTTP 客户端**：reqwest（上游东财/腾讯/新浪/同花顺/财联社/CoinLore 等抓取）
+- **前端**：Vue 3 + Vite + TypeScript（`web/vite-app`，构建产物在编译期由 `build.rs` 打包进 Rust 二进制，由 `src/web.rs` 提供静态资源与 SPA fallback，运行时不再依赖磁盘 dist）
+- **配置**：`config.toml` + 环境变量覆盖（`config.rs`）
+
+## 目录结构
+
+```
+src/
+  main.rs / lib.rs / app.rs     入口、路由组装、中间件、健康探针、SPA 托管
+  web.rs                         内嵌前端静态资源服务（build.rs 打包 web/vite-app/dist）
+  config.rs state.rs            配置与共享 AppState
+  db.rs store.rs                动态 SQLite 访问层与共享数据访问函数
+  cache.rs tasks.rs security.rs Redis 缓存、后台任务池、认证与权限
+  extract.rs error.rs response.rs time.rs
+  scheduler.rs                  后台调度器（日更 / 热榜 / 代理池 / 回补 / 可转债 / 国家队 / 竞价）
+  modules/<module>/             按业务模块垂直切分（watch / fundflow / hot_rank / live / auction /
+                                strategy / data_admin / track / nationaltm / xuanxue / game /
+                                portfolio / diary / report + auth / users / review / system）
+migrations/001_schema.sql       SQLite schema（78 个对象，幂等）
+web/vite-app/                   前端源码（Vue 3 + Vite）
+migration/                      审计产物、API 兼容矩阵、模块迁移记录、待确认清单
+data/                           SQLite 数据库与缓存（运行时数据）
+stock-report/                   每日报告 Markdown
+```
+
+## 本地运行
+
+```bash
+# 1. 构建前端（产物输出到 web/vite-app/dist）
+cd web/vite-app && npm ci && npm run build:only && cd ../..
+
+# 2. 构建并启动后端（默认监听 127.0.0.1:8080）
+cargo run --release
+
+# 可选：启动 Redis（不启动时缓存自动降级直查）
+redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxmemory-policy allkeys-lru
+```
+
+浏览器访问 `http://127.0.0.1:8080/`。默认管理员账号来自 `config.toml` 的 `[admin]`（可用 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 覆盖）。
+
+## 配置
+
+优先级：**环境变量 > `config.toml`**。常用环境变量：
+
+| 变量 | 说明 | 默认 |
+|---|---|---|
+| `FFS_BASE_DIR` | 基准目录（解析相对路径） | 可执行文件/项目根目录 |
+| `FFS_CONFIG` | 配置文件路径 | `<base>/config.toml` |
+| `FFS_BIND` | 监听地址 | `127.0.0.1:8080` |
+| `STOCK_DATA_DIR` | 数据目录（SQLite 库、缓存、THS 会话） | `<base>/data` |
+| `STOCK_DATABASE_URL` | 数据库连接串（当前仅 SQLite） | `sqlite:///<data>/stock.db` |
+| `STOCK_REPORT_DIR` | 报告目录 | `<base>/stock-report` |
+| `WEB_DIST` | 前端构建产物目录 | `<base>/web/vite-app/dist` |
+| `REDIS_URL` | Redis 地址 | `redis://127.0.0.1:6379/0` |
+| `STOCK_HOT_RANK_KEEP_DAYS` | 热榜快照保留天数（<=0 不清理） | `90` |
+| `STOCK_FETCH_RETRY` / `STOCK_FETCH_TIMEOUT` | 抓取重试次数（上限 3）/ 超时秒数 | 配置值 |
+| `STOCK_FF_BUDGET` / `STOCK_FF_BREAKER_FAILS` / `STOCK_FF_BREAKER_COOLDOWN` | 资金流抓取预算/熔断 | 配置值 |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 默认管理员 | 配置值 |
+| `CORS_ALLOW_ORIGINS` | 允许的跨域来源（逗号分隔；空 = 不启用 CORS） | `""` |
+| `AUTH_ALLOW_LEGACY_TOKEN` | 是否启用旧版稳定令牌（仅非默认管理员密码时生效） | `false` |
+| `LOGIN_MAX_FAILS` / `LOGIN_IP_MAX_FAILS` / `LOGIN_WINDOW_SEC` | 登录失败限流阈值/窗口秒数 | `5` / `20` / `900` |
+| `THS_SESSION_DIR` / `THS_USERNAME` / `THS_PASSWORD` / `THS_LIMIT_CODES` | 同花顺会话配置 | 空 |
+| `NATIONALTM_MOCK` | 国家队数据 Mock 模式 | `false` |
+| `GITHUB_TOKEN` / `STOCK_REPORT_REPO` | 报告仓库拉取 | — |
+| `RUST_LOG` | 日志过滤 | `info,tower_http=warn,sqlx=warn` |
+
+启动日志只输出脱敏配置摘要，不打印 token / 密码。
+
+## 健康检查与可观测性
+
+- `GET /api/health`：业务健康（与原实现一致，缓存 30s）
+- `GET /health/live`：存活探针
+- `GET /health/ready`：就绪探针（检查 SQLite `SELECT 1`，2s 超时；Redis 非强依赖）
+- 请求/响应透传 `x-request-id`，`TraceLayer` 输出访问日志
+- 未捕获 panic 由 `CatchPanicLayer` 兜底返回 500 统一信封，不泄露内部细节
+
+## 后台调度
+
+`src/scheduler.rs` 以 tokio 任务复刻原 `app/scheduler.py` 的 7 个后台循环（单实例语义）：
+
+1. **日更**：交易日 15:25（北京时间）执行涨停/炸板/跌停池、成交额、快照、资金流、涨停跟踪、组合刷新、日线增量、选股收益统计、健康检查；失败 15 分钟重试最多 3 次（只补秒级步骤）。
+2. **热榜快照**：09:55–22:30 每 25 分钟采集，按自然日清理过期快照与竞价快照。
+3. **代理池**：每 30 分钟检查，超过 6 小时刷新 socks5 节点。
+4. **K 线按年回补**：每 5 秒轮询 meta 开关 `history_backfill`。
+5. **可转债补扫**：01:00 后对最近收盘交易日重扫。
+6. **国家队增量同步**：02:00–02:05 每日一次。
+7. **集合竞价快照**：交易日 09:26–09:29 每 20 秒采集。
+
+启动时还会执行：安全会话过期清理、过期清理/支撑位存量迁移（track）、备份临时目录清空、国家队 mock 样品清理（按配置）。
+
+## 部署
+
+多阶段 `Dockerfile`（Node 构建前端 → Rust 构建二进制并把 `web/vite-app/dist` 内嵌进二进制 → **Alpine 运行时 + 内置 Redis**）：
+
+```bash
+docker compose up -d --build       # 开发/试用：构建并运行，映射 9988:8000
+docker compose -f docker-compose-prod.yml up -d   # 生产：使用已发布镜像 ghcr.io/fireinrain/oneday-rs:latest
+```
+
+- 运行时镜像基于 `alpine:3.20`，内置 `redis-server`；`docker-entrypoint.sh` 默认（`EMBED_REDIS=1`）在容器内启动 Redis（`127.0.0.1:6379`，128MB LRU）。
+  如需使用外部 Redis：设置 `EMBED_REDIS=0` 与 `REDIS_URL=redis://host:6379/0`。
+- 前端已内嵌进二进制，`WEB_DIST` 不再必需；容器内默认 `TZ=Asia/Shanghai`、`FFS_BIND=0.0.0.0:8000`、`STOCK_DATA_DIR=/app/data`；挂载 `./data` 持久化 SQLite 库、`./stock-report` 读取日报。
+- 多实例部署需注意调度器无分布式锁（与原实现一致，见 `migration/NEEDS_CONFIRMATION.md` Q-009）。
+
+## 版本发布（GitHub Actions）
+
+`.github/workflows/release.yml` 在推送 `v*` tag（或手动 `workflow_dispatch`）时：
+
+1. `build` 矩阵：先 `npm ci && npm run build:only` 生成前端 dist，再由 `taiki-e/upload-rust-binary-action` 编译并上传多平台二进制（自动打包前端）：
+   - `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`（Alpine/musl 可直接运行）
+   - `x86_64-apple-darwin`、`aarch64-apple-darwin`
+   - `x86_64-pc-windows-msvc`
+   - 产物附带 `config.toml`、`README.md` 与 `sha256` 校验文件，发布到对应 GitHub Release。
+2. `docker`：构建多阶段 Alpine 镜像（含 Redis）并推送到 `ghcr.io/fireinrain/oneday-rs`，tag 为版本号、`major.minor` 与 `latest`。
+
+发布示例：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+## 测试与检查
+
+```bash
+cargo fmt --check
+cargo check
+cargo test
+cargo clippy --all-targets
+```
+
+契约测试与行为对比方法见 `migration/CONTRACT_TESTING.md`，逐接口状态见 `migration/API_COMPATIBILITY_MATRIX.md`（由 `migration/tools/gen_routes.py` 生成），各模块实现记录见 `migration/modules/<module>.md`。
+
+## 迁移文档
+
+- `migration/audit/PROJECT_AUDIT.md`：源项目画像
+- `migration/audit/routes.csv`、`migration/audit/openapi.json`：157 路径 / 171 操作的基线
+- `migration/audit/models.md`、`database.md`、`integrations.md`、`dependencies.md`、`deployment.md`、`risk-register.md`
+- `migration/API_COMPATIBILITY_MATRIX.md`：接口兼容矩阵
+- `migration/NEEDS_CONFIRMATION.md`：待人工确认项（Q-001…）
+- `migration/modules/*.md`：各模块覆盖 API、缓存、调度导出、测试与差异
+- `migration/PORTING_GUIDE.md`：模块移植规范与共享基础设施 API

@@ -1,0 +1,52 @@
+{
+  "POST /api/diary": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（新建与同日更新；mood/rating/profit_pct 空串处理一致；已修复 upsert 消耗 AUTOINCREMENT 序号导致后续 id 偏移的问题）",
+    "note": ""
+  },
+  "GET /api/diary/entry/{date}": {
+    "status": "VERIFIED",
+    "test": "冒烟 返回 diary；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/diary/list": {
+    "status": "VERIFIED",
+    "test": "冒烟 分页 total/pages；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "DELETE /api/diary/entry/{date}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（删除 + 二次 404）",
+    "note": ""
+  },
+  "GET /api/diary/moods": {
+    "status": "VERIFIED",
+    "test": "冒烟 返回 6 种情绪；oracle HTTP 对拍 0 差异",
+    "note": "JSON 对象键序无意义，前端用本地 MOOD_MAP"
+  },
+  "GET /api/diary/profit-series": {
+    "status": "VERIFIED",
+    "test": "冒烟 返回序列；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/diary/auto-fill": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（date=20261223 → zt_count=32 dt_count=24 seal_rate=64.0 total_amount=13110.17）",
+    "note": ""
+  },
+  "GET /api/diary/export": {
+    "status": "VERIFIED",
+    "test": "冒烟 json/md 导出（含 Content-Disposition）；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/diary/import": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（rows 导入；后续新行 id 与源一致）",
+    "note": ""
+  },
+  "DELETE /api/diary": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（清空返回 deleted）",
+    "note": ""
+  }
+}

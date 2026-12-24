@@ -1,0 +1,77 @@
+{
+  "GET /api/track/pool": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍（默认待办 / view=all / 组合筛选）0 差异；冒烟 默认待办 102 行 / view=all 2105 行 / status=exited 0 行",
+    "note": ""
+  },
+  "GET /api/track/pool/{tid}": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异；详情 + daily；未知 id 404",
+    "note": ""
+  },
+  "GET /api/track/ready": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异（当前库 0 行）",
+    "note": ""
+  },
+  "GET /api/track/summary": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 0 差异（修复 avg_pull_pct 不四舍五入并补 window_days）；冒烟 total=2105 watching=1855 pulling_back=247；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/track/task/{tid}": {
+    "status": "VERIFIED",
+    "test": "冒烟 未知任务 404 / 未登录 401；refresh 任务轮询实测 done；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/track/backtest-stats": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异（空库结构 total=0）",
+    "note": ""
+  },
+  "POST /api/track/pool/{tid}/confirm": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异：ready 行确认入场 → entered；非 ready 再确认 400「只有 ready 状态的股票才能确认入场」",
+    "note": ""
+  },
+  "POST /api/track/pool/{tid}/exit": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异：entered 手工退出 → exited；非 entered 400「只有 entered 状态的股票才能手动退出」",
+    "note": ""
+  },
+  "DELETE /api/track/pool/{tid}": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（标记 exited/manual + exit_date 为 8 位日期）",
+    "note": ""
+  },
+  "DELETE /api/track/pool": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（批量 removed；不存在 id 跳过；空 ids 422）",
+    "note": ""
+  },
+  "POST /api/track/refresh": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.refresh_all(lookback=20)：结果 JSON 完全一致（updated=274 ready=0 catch_up.added=300）；track_pool 2405 行、track_daily 5755 行业务列 0 差异",
+    "note": "异步任务：提交返回 task_id，状态通过 GET /api/track/task/{tid} 轮询"
+  },
+  "POST /api/track/add": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.add_manual('000573','20261223')：返回 id=3840，track_pool 行业务列 0 差异；重复添加返回 400「添加失败：已存在或数据不足」",
+    "note": ""
+  },
+  "POST /api/track/pool-from/{date}": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.pool_from_limit_up('20261223')：均返回 0，result JSON 完全一致",
+    "note": ""
+  },
+  "POST /api/track/catch-up": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 engine.catch_up_pool(start=20261215,end=20261223,lookback=5)：返回 JSON 完全一致；默认 lookback=20",
+    "note": "异步任务"
+  },
+  "POST /api/track/purge": {
+    "status": "VERIFIED",
+    "test": "oracle 对拍 purge_track_dead(days=7)：dry_run=true 返回完全一致（total=176 daily=1335 by_rule terminal=142/bearish=34/overdue=0）；dry_run=false 返回完全一致（deleted=176），删除后 track_pool 2264 行 / track_daily 4420 行两边一致",
+    "note": "默认 dry_run=true 只预览"
+  }
+}

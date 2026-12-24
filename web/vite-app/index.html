@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="theme-color" content="#0d1117" />
+    <!-- 首屏防闪烁：在 app 挂载前按本地设置套上 data-theme，避免先闪一下默认深色 -->
+    <script>
+      (function () {
+        var t = localStorage.getItem('ffs-theme') || 'dark'
+        var ok = ['dark', 'light', 'midnight', 'dracula', 'sepia', 'sage']
+        if (ok.indexOf(t) < 0) t = 'dark'
+        var bg = { dark: '#0d1117', light: '#ffffff', midnight: '#0f1117', dracula: '#282a36', sepia: '#fdf6e3', sage: '#F1F4EE' }
+        var dark = t !== 'light' && t !== 'sepia' && t !== 'sage'
+        document.documentElement.dataset.theme = t
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+        var m = document.querySelector('meta[name="theme-color"]')
+        if (m) m.setAttribute('content', bg[t])
+      })()
+    </script>
+    <title>日盈一个点 · A股复盘与选股回测</title>
+    <meta
+      name="description"
+      content="A股每日涨停情绪复盘、涨幅≥5%强标分析、涨停缩量回调跟踪、策略选股与回测、全市场热榜与资金流向。小而美的短线工具箱。"
+    />
+    <meta
+      name="keywords"
+      content="A股复盘,涨停复盘,连板梯队,弱转强,涨停跟踪,选股回测,股票策略,资金流向,A股热榜,龙头战法"
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="author" content="日盈一个点" />
+    <link rel="canonical" href="https://oneday.furina.in/review" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="日盈一个点" />
+    <meta property="og:url" content="https://oneday.furina.in/review" />
+    <meta property="og:title" content="日盈一个点 · A股复盘与选股回测" />
+    <meta
+      property="og:description"
+      content="A股每日涨停情绪复盘、涨幅≥5%强标分析、涨停缩量回调跟踪、策略选股与回测。"
+    />
+    <meta property="og:locale" content="zh_CN" />
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="日盈一个点 · A股复盘与选股回测" />
+    <meta
+      name="twitter:description"
+      content="A股每日涨停情绪复盘与短线选股回测工具箱。"
+    />
+
+    <!-- 结构化数据 -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      "name": "日盈一个点",
+      "alternateName": "fight-for-stock",
+      "url": "https://oneday.furina.in/review",
+      "description": "A股每日涨停情绪复盘、涨停跟踪、策略选股与回测",
+      "inLanguage": "zh-CN"
+    }
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

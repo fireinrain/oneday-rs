@@ -1,0 +1,52 @@
+{
+  "GET /api/ff/realtime-flow": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财分时真实数据（2026-12-23 分钟行）；oracle HTTP 对拍 0 差异",
+    "note": "无代理池，直连"
+  },
+  "GET /api/ff/dates": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财+财联社日期并集；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/board": {
+    "status": "VERIFIED",
+    "test": "冒烟 win=5 → 496 行；biz 非法 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/history": {
+    "status": "VERIFIED",
+    "test": "冒烟 BK0475 逐日历史；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "POST /api/ff/fetch": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异：响应完全一致（source=cls, status=ok, count=451, industry=54, concept=397）；东财为空时降级财联社",
+    "note": "真实上游降级路径已验证"
+  },
+  "POST /api/ff/import": {
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍 0 差异（空 rows 400「需要 rows 数组」；导入后 /api/ff/board?date=20261224&biz=industry&win=1 可查到导入行；已修复 save_sector_flow 覆盖 date 为空串的问题并固定表列投影）",
+    "note": ""
+  },
+  "GET /api/ff/cyb-weight-top": {
+    "status": "VERIFIED",
+    "test": "冒烟 中证权重 + 腾讯行情 + 行业补全；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/market-amount-top": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财成交额榜 + 名次变化 + 占比；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/rank-days": {
+    "status": "VERIFIED",
+    "test": "冒烟 amount/cyb 两个榜日期；非法 board 400；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/ff/rank-history": {
+    "status": "VERIFIED",
+    "test": "冒烟 按 code 序列 / 按 date 整榜 / 无参提示；oracle HTTP 对拍 0 差异",
+    "note": ""
+  }
+}

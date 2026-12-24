@@ -1,0 +1,37 @@
+{
+  "GET /api/live/telegraph": {
+    "status": "VERIFIED",
+    "test": "冒烟 财联社真实响应（当日窗口过滤后为空，与源一致）；oracle HTTP 对拍 0 差异",
+    "note": "签名 SHA1→MD5 已用已知向量测试"
+  },
+  "GET /api/live/changes": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财 852 条，limit=3 截断，times 计数，非法 type 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/live/yesterday-zt": {
+    "status": "VERIFIED",
+    "test": "冒烟 东财昨涨停池 + 腾讯高开比；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/live/yesterday-zt/stats": {
+    "status": "VERIFIED",
+    "test": "冒烟 落库聚合红盘率/晋级率/高开率；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/live/yesterday-zt/detail": {
+    "status": "VERIFIED",
+    "test": "冒烟 20261203 明细 + 非法日期 422；oracle HTTP 对拍 0 差异",
+    "note": ""
+  },
+  "GET /api/live/ths/changes": {
+    "status": "VERIFIED",
+    "test": "冒烟 503 同花顺数据源不可用；oracle HTTP 对拍 0 差异",
+    "note": "无 thsdk（Q-002），按源不可用分支降级"
+  },
+  "GET /api/live/ths/popularity": {
+    "status": "VERIFIED",
+    "test": "冒烟 503 同花顺数据源不可用；oracle HTTP 对拍 0 差异",
+    "note": "同上"
+  }
+}

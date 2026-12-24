@@ -1,0 +1,19 @@
+# Rust build
+/target/
+*.tsbuildinfo
+*.log
+
+# Runtime data / local databases
+/data/
+/stock-report/
+/ffs-db-backup/
+
+# Frontend
+/node_modules/
+web/vite-app/node_modules/
+web/vite-app/dist/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

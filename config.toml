@@ -1,0 +1,72 @@
+# 日盈一个点 · 后端运行配置
+# 读取：backend/app/config.py（Python 内置 tomllib，无需额外依赖）
+# 优先级：环境变量 > 本文件；相对路径基于本文件所在目录解析
+
+[data]
+# 数据目录（SQLite 库与缓存）。容器内由环境变量 STOCK_DATA_DIR 覆盖为 /app/data
+dir = "data"
+
+[database]
+# 数据库连接串，SQLAlchemy 方言无关，支持 sqlite / mysql / postgresql。
+# 优先级：环境变量 STOCK_DATABASE_URL > 本项 > 默认 sqlite（data.dir/stock.db）
+# 留空走默认 SQLite。
+# 示例（需在 requirements.txt 中启用对应驱动）：
+#   mysql+pymysql://user:pass@host:3306/ffs?charset=utf8mb4
+#   postgresql+psycopg2://user:pass@host:5432/ffs
+url = ""
+
+[review]
+# 复盘 / 回测默认区间（交易日）
+rolling_days = 120
+
+[network]
+# 抓取重试次数与超时（秒）
+# 重试上限 2：日线失败后应尽快转 thsdk 兜底而不是反复撞腾讯（并发限流时空
+# 响应居多，重试 4 次纯粹拖慢切换，实测 311/4916 只票被拖到超时）。
+# **硬上限 3**：环境变量 STOCK_FETCH_RETRY 写多大都会被 config.py 截断到 3。
+fetch_retry = 2
+fetch_timeout = 20
+# 资金流抓取韧性：单次抓取总预算(秒)。分页×多板块×多降级源会叠加出 40~120s 挂死，
+# 用硬时限把整次调用收敛在预算内，超时即放弃并降级到上次成功的缓存。
+ff_budget = 25
+# 连续失败多少次后打开熔断，期间直接返回缓存不再打上游
+ff_breaker_fails = 3
+# 熔断冷却秒数，冷却期满允许一次半开探测
+ff_breaker_cooldown = 300
+
+[admin]
+# 管理员账号：游客模式下访问「选股 / 选股回测 / 数据管理」需登录（邮箱不区分大小写）
+# 提交在公开仓库的为占位值，生产可用环境变量 ADMIN_EMAIL / ADMIN_PASSWORD 覆盖
+email = "admin@admin.com"
+password = "admin123"
+
+[cors]
+# 允许的跨域来源（逗号分隔）。留空 = 不启用跨域，前端与 API 同源托管时无需配置。
+# 生产不要使用 "*"。也可用环境变量 CORS_ALLOW_ORIGINS 覆盖。
+allow_origins = ""
+
+[auth]
+# 旧版稳定令牌（由管理员账号密码派生，不查会话表、不可吊销）默认关闭。
+# 过渡期要兼容旧 localStorage 时才设为 true，且必须先修改默认管理员密码。
+allow_legacy_token = false
+# 登录失败限流：窗口内同一 (IP, 账号) / 同一 IP 的最大失败次数与窗口秒数。
+login_max_fails = 5
+login_ip_max_fails = 20
+login_window_sec = 900
+
+[ths]
+# 同花顺 thsdk：会话目录（容器内由 THS_SESSION_DIR 覆盖为 /app/data/thsdk）
+# 留空则使用 SDK 捆绑的临时账号
+session_dir = ""
+username = ""
+password = ""
+# 历史回填时限制代码数量（测试用，留空=不限制）
+limit_codes = ""
+
+[hot_rank]
+# 快照只保留最近 N 天，更早的由每日任务 prune 掉（不可逆，先 dry_run 验证）。
+# 实测约 1074 行/天、71 字节/行：90 天≈9.7 万行≈6MB，SQLite 无压力。
+# 可用环境变量 STOCK_HOT_RANK_KEEP_DAYS 覆盖；<=0 表示永不清理。
+keep_days = 90
+# 全网热榜：同花顺 / 东方财富 / 淘股吧。
+# 淘股吧搜索热榜为服务端渲染 HTML，无需 cookie，无需登录。

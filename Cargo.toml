@@ -1,0 +1,43 @@
+[package]
+name = "oneday-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "日盈一个点 · A股复盘与选股回测系统（Rust / axum 后端）"
+license = "MIT"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "compression-gzip", "fs", "trace", "request-id", "timeout", "catch-panic", "limit"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "json", "socks", "charset", "cookies"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+chrono = { version = "0.4", features = ["serde"] }
+toml = "0.8"
+thiserror = "2"
+sha2 = "0.10"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+rand = "0.8"
+hex = "0.4"
+base64 = "0.22"
+dashmap = "6"
+redis = { version = "0.32", features = ["tokio-comp", "connection-manager"] }
+md5 = "0.8"
+url = "2"
+regex = "1"
+futures = "0.3"
+bytes = "1"
+http = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
