@@ -117,7 +117,7 @@ docker compose -f docker-compose-prod.yml up -d   # 生产：使用已发布镜�
 
 ## 版本发布（GitHub Actions）
 
-`.github/workflows/release.yml` 在推送 `v*` tag（或手动 `workflow_dispatch`）时：
+`.github/workflows/release.yml` 在推送 `v*` tag 时：
 
 1. `build` 矩阵：先 `npm ci && npm run build:only` 生成前端 dist，再由 `taiki-e/upload-rust-binary-action` 编译并上传多平台二进制（自动打包前端）：
    - `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`（Alpine/musl 可直接运行）

@@ -4,10 +4,9 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   packages: write
 
 concurrency:
@@ -15,9 +14,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  create-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/create-gh-release-action@v1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   build:
     name: Build binary (${{ matrix.target }})
+    needs: create-release
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +67,8 @@ jobs:
           bin: oneday-rs
           target: ${{ matrix.target }}
           locked: true
+          tar: unix
+          zip: windows
           checksum: sha256
           include: config.toml README.md
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -61,6 +76,9 @@ jobs:
   docker:
     name: Build & push container image (Alpine + Redis)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
