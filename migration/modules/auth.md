@@ -48,3 +48,11 @@
 ## 差异 / 待确认
 - `/api/docs`、`/api/openapi.json`：已实现（`src/modules/system.rs` + `swagger_ui.html` + 嵌入 `migration/audit/openapi.json`，后者由源 `app.openapi()` 导出；Q-013 已闭环）。
 - 登录失败限流为进程内单实例（与源一致，Q-009）。
+
+## 校验文案矩阵（2026-12-24）
+基于 `migration/audit/openapi.json` 自动生成 189 个非法入参用例（min-1 / max+1 / 非整数 / 空串 / 非法 bool /
+pattern 不符 / 缺少必填 / 路径参数非整数），Python TestClient vs Rust axum：
+`TOTAL cases=189 same=189 diff=0`。
+涉及修复：`extract.rs` 增加 Pydantic 文案助手与 serde 错误翻译；`track/purge` 的 `dry_run` 大小写不敏感；
+`strategy` 的 `include_avoid`/`force` 非法布尔文案；`users` 改用 `ApiPath`（非法 uid 返回 422 而非 400）；
+路径参数名推断（`/api/watchlist/groups/{gid}`、`/items/{wid}` 等）。

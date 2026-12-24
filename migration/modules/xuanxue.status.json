@@ -11,7 +11,7 @@
   },
   "GET /api/xuanxue/calendar/month": {
     "status": "VERIFIED",
-    "test": "冒烟 2026-12 → 31 天，2026-12-24 与 oracle 完全一致；非法 month 422；oracle HTTP 对拍：合法 month=202612 0 差异；非法 month=2026-12 源返回 500，Rust 返回 422（Q-011）",
+    "test": "冒烟 2026-12 → 31 天，2026-12-24 与 oracle 完全一致；非法 month 422；oracle HTTP 对拍：合法 month=202612 0 差异；非法 month=2026-12 源返回 500，Rust 返回 422（Q-011）；Week/涨停家数 zt_count 已与源同步修复为真实计数（Q-012 闭环）：month=202612 对拍 0 差异（20261201=65、20261202=85、20261203=88、20261204=37、20261205=0，合计 720，14 个非零日）",
     "note": ""
   },
   "GET /api/xuanxue/stock/{date}": {

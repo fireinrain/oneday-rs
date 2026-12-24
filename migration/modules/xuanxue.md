@@ -65,13 +65,13 @@ strong_wx=[火,木], jianchu=除, cap=0.9, holiday_soon=false, holiday_days=0, d
 本轮对拍发现并修复：
 1. `wx_ratio`（土 0.062 vs 0.063）与 `attack_pct`（0.237 vs 0.238）舍入差异：统一改为 `common::py_round`（Python 银行家舍入），
    并修复 `xuanxue/mod.rs` 中 `vol_ratio`/`chg5` 的 `(x*100).round()/100` 写法。
-2. `calendar/month` 的 `zt_count`：按 Python 实际行为复刻（字典推导式 bug → 有数据日期恒为 1，见 NEEDS_CONFIRMATION Q-012）。
+2. `calendar/month` 的 `zt_count`：Q-012 用户确认「同步修复两端」后，Python 与 Rust 均改为真实涨停家数累加；对拍 `month=202612` 0 差异（20261201=65、20261202=85、20261203=88、20261204=37、20261205=0，合计 720，14 个非零日）。
 3. 非法 `month`（`2026-12`）：源实现未捕获 `ValueError` → 500；已按行为 oracle 对齐为同样的 500「服务器内部错误」（见 NEEDS_CONFIRMATION Q-011）。
 
 ## 差异 / 待确认
 - 农历引擎已以 vendored lunar_python 1.4.8 为 oracle 纯 Rust 重写，逐日全字段比对 0 差异（Q-003 已闭环）。
 - JSON 对象键序由 serde_json（BTreeMap）决定，与 Python dict 插入序不同（无对象语义影响）。
-- `calendar/month?month=2026-12`：已按源对齐为 500（Q-011）；`zt_count` 复刻源 bug（Q-012）；`/api/docs` 与 `/api/openapi.json` 已实现（Q-013 闭环）。
+- `calendar/month?month=2026-12`：已按源对齐为 500（Q-011）；`zt_count` 已两端同步修复为真实家数（Q-012 闭环）；`/api/docs` 与 `/api/openapi.json` 已实现（Q-013 闭环）。
 - 校验文案：`date`/`month`/`wx`/`days` 等非法入参已按 FastAPI/Pydantic 文案对齐（validation 场景 47 步 0 差异）；`/api/xuanxue/predict?date=abc`、`settle?date=abc` 已复刻源 500 文案。
 - 舍入：全模块使用 Python 银行家舍入（`common::py_round`）。
 - HTTP 场景对拍：47 个校验场景 + 全部 GET 对拍 0 差异。

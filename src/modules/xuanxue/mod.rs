@@ -374,15 +374,13 @@ async fn calendar_month(
     let end = (first + chrono::Duration::days(31))
         .format("%Y%m%d")
         .to_string();
-    // 严格对齐源实现：Python 路由里写的是
-    //   `zt_dates = {r["date"]: zt_dates.get(r["date"], 0) + 1 for r in pool}`
-    // 字典推导式读取的是推导开始前的空 dict（不会被原地更新），因此每个有涨停池数据
-    // 的日期 zt_count 恒为 1，无数据为 0。此处按 oracle 复刻该行为（见 NEEDS_CONFIRMATION Q-011）。
+    // 统计窗口内每个交易日的涨停家数（Q-012：已与 Python 源同步修复为真实计数；
+    // 源原字典推导式 bug 已修复为显式累加）。
     let mut zt_dates: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     if let Ok(pool) = crate::store::get_pool(&state.db, "limit_up", &start, &end).await {
         for r in pool {
             if let Some(d) = r.get("date").and_then(Value::as_str) {
-                zt_dates.insert(d.to_string(), 1);
+                *zt_dates.entry(d.to_string()).or_insert(0) += 1;
             }
         }
     }

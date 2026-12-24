@@ -43,10 +43,11 @@
   - `POST /api/nt/sync` → nt1 done，`result {"date":"20261224","target_codes":3,"nt_hit":3,"kline_ok":3,"fund_ok":3}` **完全一致**；
   - `POST /api/nt/sync-incremental` → nt2 done，`result {"date":"20261224","kline_ok":3,"fund_ok":3,"total_codes":3}` **完全一致**；
   - `POST /api/nt/sync-test-data` → `{date,mode:"test",stock_count:15,kline_rows:11745,fund_rows:15}` 一致，`shareholder_rows` 为随机值（Python 260 / Rust 250，均为 10 的倍数且在 120~480 区间）。
-- **history-trace / repair**（小库 + 真实东财历史股东 API + `nt_market_data` fixture）：
-  - `POST /api/nt/history-trace?mode=incremental` → done，`result {"status":"done","processed":0,"mode":"incremental","total_records":1}`，两边一致；
-  - `POST /api/nt/repair` → done，`result {"status":"done","fixed":0,"targets":1}`，两边一致；
-  - `GET /api/nt/detail/600000/history-costs` 两边均为 `{"costs": []}`。
-  - 原因：源 `history_trace.py` 中 API 行键为 `END_DATE`/`HOLD_NUM` 而 `_calc_single_holder` 读 `end_date`/`hold_amount`，且 `end_date` 为 `YYYY-MM-DD HH:MM:SS` 格式，导致源实现恒 0（见 NEEDS_CONFIRMATION Q-015）。
-    Rust 当前输出与 oracle 一致。
+- **history-trace / repair**（小库 + 真实东财历史股东 API + `nt_market_data` fixture，holder=中央汇金资产管理有限责任公司）：
+  - 修复前发现源 bug（Q-015）：东财原始行键为 `END_DATE`/`HOLD_NUM` 且日期为 `YYYY-MM-DD HH:MM:SS`，`_calc_single_holder` 读不到 `end_date`/`hold_amount`，两端均返回 0；
+  - 用户确认「同步修复两端」后：Python `_fetch_history_holders` 标准化为 `end_date=YYYYMMDD`、`hold_amount=万股（HOLD_NUM/10000）`，Rust `api_row_to_rowmap` 同样标准化；
+  - 修复后对拍（6 步 **0 差异**）：
+    - `POST /api/nt/history-trace?mode=incremental` → `result {"status":"done","processed":1,"mode":"incremental","total_records":1}`；
+    - `GET /api/nt/detail/600000/history-costs` → 1 条 `{"hist_cost":10.21,"total_invest":395367.84,"total_shares":38717.47,"first_buy_date":"20200930",...}`；
+    - `POST /api/nt/repair` → `result {"status":"done","fixed":1,"targets":1}`，history-costs 同步更新。
 - 至此 nationaltm 20/20 条路由全部 VERIFIED（`migration/modules/nationaltm.status.json`）：13 条只读 HTTP 对拍 0 差异；reanalyze 结果+DB 0 差异；sync/sync-incremental/sync-test-data 在 mock 模式成功路径结果一致；history-trace/repair 真实网络路径输出一致。live 上游依赖 push2his/clist 见 Q-002。

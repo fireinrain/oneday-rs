@@ -436,13 +436,13 @@
   },
   "POST /api/nt/history-trace": {
     "status": "VERIFIED",
-    "test": "oracle 场景对拍（小库 + 真实东财历史股东 API）：POST mode=incremental → job done，result {status:\"done\",processed:0,mode:\"incremental\",total_records:1} 与 Python 一致；detail/600000/history-costs 两边均为空数组（源实现存在字段名/日期格式不匹配导致 no-op，见 Q-015）",
-    "note": "源 bug 已复刻；如源修复需同步"
+    "test": "oracle 场景对拍（小库 + 真实东财历史股东 API，holder=中央汇金资产管理有限责任公司）0 差异：修复 Q-015 后两边 job done，result {status:\"done\",processed:1,mode:\"incremental\",total_records:1}；GET /detail/600000/history-costs 两边均为 [{hist_cost:10.21,total_invest:395367.84,total_shares:38717.47,first_buy_date:\"20200930\"}]（忽略 calc_date 秒级时间）",
+    "note": "Q-015 已按用户确认同步修复两端：标准化 END_DATE→end_date(YYYYMMDD)、HOLD_NUM/10000→hold_amount(万股)"
   },
   "POST /api/nt/repair": {
     "status": "VERIFIED",
-    "test": "oracle 场景对拍（小库 + 真实东财历史股东 API）：job done，result {status:\"done\",fixed:0,targets:1} 与 Python 一致；history-costs 两边均为空数组（同 Q-015）",
-    "note": "源 bug 已复刻；如源修复需同步"
+    "test": "oracle 场景对拍（小库 + 真实东财历史股东 API）0 差异：修复 Q-015 后两边 job done，result {status:\"done\",fixed:1,targets:1}；history-costs 两边均为 [{hist_cost:10.21,total_invest:395367.84,total_shares:38717.47,first_buy_date:\"20200930\"}]",
+    "note": "Q-015 已按用户确认同步修复两端"
   },
   "POST /api/nt/reanalyze": {
     "status": "VERIFIED",
@@ -821,7 +821,7 @@
   },
   "GET /api/xuanxue/calendar/month": {
     "status": "VERIFIED",
-    "test": "冒烟 2026-12 → 31 天，2026-12-24 与 oracle 完全一致；非法 month 422；oracle HTTP 对拍：合法 month=202612 0 差异；非法 month=2026-12 源返回 500，Rust 返回 422（Q-011）",
+    "test": "冒烟 2026-12 → 31 天，2026-12-24 与 oracle 完全一致；非法 month 422；oracle HTTP 对拍：合法 month=202612 0 差异；非法 month=2026-12 源返回 500，Rust 返回 422（Q-011）；Week/涨停家数 zt_count 已与源同步修复为真实计数（Q-012 闭环）：month=202612 对拍 0 差异（20261201=65、20261202=85、20261203=88、20261204=37、20261205=0，合计 720，14 个非零日）",
     "note": ""
   },
   "GET /api/xuanxue/stock/{date}": {

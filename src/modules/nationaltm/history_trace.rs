@@ -314,16 +314,32 @@ pub fn group_by_holder(rows: &[Value]) -> Vec<(String, Vec<Value>)> {
         .collect()
 }
 
+/// 东财历史股东行 → `_calc_single_holder` 期望的结构：
+/// `end_date` 为 `YYYYMMDD`（源 API 为 `YYYY-MM-DD HH:MM:SS`），
+/// `hold_amount` 为万股（源 API `HOLD_NUM` 单位为股）。
+/// 与 Python `_fetch_history_holders` 的标准化完全一致（Q-015 同步修复两端）。
 pub fn api_row_to_rowmap(v: &Value) -> RowMap {
     let mut m = RowMap::new();
-    m.insert(
-        "end_date".into(),
-        v.get("END_DATE").cloned().unwrap_or(Value::Null),
-    );
-    m.insert(
-        "hold_amount".into(),
-        v.get("HOLD_NUM").cloned().unwrap_or(Value::Null),
-    );
+    let end_raw: String = v
+        .get("END_DATE")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(10)
+        .collect::<String>()
+        .replace('-', "");
+    let end = if end_raw.len() == 8 && end_raw.bytes().all(|b| b.is_ascii_digit()) {
+        end_raw
+    } else {
+        String::new()
+    };
+    m.insert("end_date".into(), Value::from(end));
+    let hold_raw = match v.get("HOLD_NUM") {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    };
+    m.insert("hold_amount".into(), serde_json::json!(hold_raw / 10000.0));
     m
 }
 
