@@ -20,9 +20,9 @@
     "note": ""
   },
   "POST /api/auction/capture": {
-    "status": "IMPLEMENTED",
-    "test": "oracle 场景对拍均 0 差异：历史日期 20260101 → {status:\"unsupported\",count:0,...,message:\"免费行情只有当下快照，历史日期无法补抓（需 Tushare 付费接口）\"}；force=bad → 422；当日非窗口时段 → {status:\"empty\",fetched:1,kept:0,total:1,outside_window:1,attempt:1}（忽略 fetch_sec）；meta fetch:call_auction:<date> 已存在 → {status:\"cached\",count:0,message:\"今日已采集\"}；meta auction:retry:<date> 未到期 → {status:\"retry_later\",count:0,message:\"上次采集不完整，冷却中\"}。仅真实 09:25~09:30 窗口成功采集分支依赖交易时段未实测；单元测试 filter_kept/coverage/completeness/history_days 与源 app/auction_logic.py 行为一致（cargo test auction 通过）",
-    "note": "成功采集分支依赖 09:25~09:30 窗口"
+    "status": "VERIFIED",
+    "test": "oracle 场景对拍均 0 差异：历史日期 20260101 → {status:\"unsupported\",count:0,...}；force=bad → 422；当日非窗口时段 → {status:\"empty\",fetched:1,kept:0,total:1,outside_window:1,attempt:1}；meta fetch:call_auction:<date> 已存在 → {status:\"cached\",count:0,message:\"今日已采集\"}；meta auction:retry:<date> 未到期 → {status:\"retry_later\",count:0,message:\"上次采集不完整，冷却中\"}；成功采集路径（可控行情夹具：ts=当日09:25:30、1 只有效报价、total=1）：Rust 单测 capture_success_path_saves_snapshot_and_marks_day 通过，与 Python monkeypatch fetch_call_auction_spot/_free_float_shares 调用 auction.capture() 的返回完全一致：{status:\"ok\",count:1,fetched:1,kept:1,total:1,coverage:1.0,stale_date:0,outside_window:0,dead_batches:0,free_float_mv:1,ts_min:\"20261224092530\",ts_max:\"20261224092530\",attempt:1}；落库 call_auction_snapshot 行完全一致（price=10.0/pre_close=9.85/gap_pct=1.52/vol=1000.0/amount=10000.0/float_mv=100000000.0/free_float_mv=10000000.0/turnover=1.2/volume_ratio=2.0/captured_at=20261224092530），call_auction_daily_stat 写入 1 行，二次 capture 非 force 返回 cached。",
+    "note": "真实 09:25~09:30 窗口的腾讯实时抓取未在墙钟时间实测；核心落库/汇总/缓存路径已通过可控夹具与 Python oracle 对拍"
   },
   "POST /api/auth/login": {
     "status": "VERIFIED",

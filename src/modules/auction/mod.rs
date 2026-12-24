@@ -344,14 +344,27 @@ pub async fn capture(state: &AppState, date_: Option<&str>, force: bool) -> AppR
     .await?;
     let started = Instant::now();
     let (raw, dead, total) = upstream::fetch_call_auction_spot(state).await;
+    capture_apply(state, &d, attempts, started, raw, dead, total).await
+}
+
+/// 采集结果落库/汇总/缓存（`capture` 的纯数据部分，供单元测试注入行情夹具）。
+async fn capture_apply(
+    state: &AppState,
+    d: &str,
+    attempts: i64,
+    started: Instant,
+    raw: Vec<RowMap>,
+    dead: Vec<String>,
+    total: usize,
+) -> AppResult<Value> {
     let fetched = raw.len();
-    let (mut kept, stale, outside) = filter_kept(raw, &d, QUOTE_HM);
+    let (mut kept, stale, outside) = filter_kept(raw, d, QUOTE_HM);
 
     // 自由流通市值 = 自由流通股本 × 竞价价；缺股本的票留 None。
     let ffs = if kept.is_empty() {
         HashMap::new()
     } else {
-        free_float_shares(state, &d).await
+        free_float_shares(state, d).await
     };
     let mut n_ffmv = 0usize;
     for r in kept.iter_mut() {
@@ -400,7 +413,7 @@ pub async fn capture(state: &AppState, date_: Option<&str>, force: bool) -> AppR
     let mut n = 0usize;
     if !kept.is_empty() {
         n = astore::save_call_auction_snapshot(state, &kept).await?;
-        refresh_daily_stat(state, &d, &kept).await;
+        refresh_daily_stat(state, d, &kept).await;
         state.cache.invalidate_prefix("api:auction").await;
         state
             .cache
@@ -409,14 +422,14 @@ pub async fn capture(state: &AppState, date_: Option<&str>, force: bool) -> AppR
     }
     crate::db::set_meta(&state.db, &format!("{META_QUALITY}{d}"), &stats.to_string()).await?;
     if !kept.is_empty() {
-        if let Ok(payload) = snapshot::snapshot_all(state, &d).await {
-            set_day_cache(state, &d, &payload).await;
+        if let Ok(payload) = snapshot::snapshot_all(state, d).await {
+            set_day_cache(state, d, &payload).await;
         }
     }
 
     let ok = !kept.is_empty() && is_complete(cov, MIN_COVERAGE);
     if ok {
-        crate::db::set_fetch_meta(&state.db, &d, "call_auction").await?;
+        crate::db::set_fetch_meta(&state.db, d, "call_auction").await?;
         crate::db::set_meta(&state.db, &format!("{META_RETRY}{d}"), "").await?;
         crate::db::set_meta(&state.db, &format!("{META_ATTEMPTS}{d}"), "0").await?;
         tracing::info!(
@@ -432,12 +445,12 @@ pub async fn capture(state: &AppState, date_: Option<&str>, force: bool) -> AppR
     let status = if kept.is_empty() { "empty" } else { "degraded" };
     let final_attempt = attempts >= MAX_ATTEMPTS;
     let message = if final_attempt {
-        crate::db::set_fetch_meta(&state.db, &d, "call_auction").await?;
+        crate::db::set_fetch_meta(&state.db, d, "call_auction").await?;
         crate::db::set_meta(&state.db, &format!("{META_RETRY}{d}"), "").await?;
         "已达重试上限，今日快照不完整（见覆盖率）".to_string()
     } else {
         let delay = RETRY_SEC * attempts.min(3);
-        let until = (now + chrono::Duration::seconds(delay))
+        let until = (crate::time::now_cn() + chrono::Duration::seconds(delay))
             .format("%Y-%m-%dT%H:%M:%S")
             .to_string();
         crate::db::set_meta(&state.db, &format!("{META_RETRY}{d}"), &until).await?;
@@ -513,4 +526,115 @@ pub async fn scheduled_capture(state: &AppState) -> AppResult<Value> {
 pub async fn scheduled_prune(state: &AppState) -> AppResult<u64> {
     let today = crate::time::today_ymd();
     prune_once(state, &today).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_quote(ts: &str, code: &str) -> RowMap {
+        let mut m = RowMap::new();
+        m.insert("code".into(), Value::from(code));
+        m.insert("name".into(), Value::from("浦发银行"));
+        m.insert("open".into(), json!(10.0));
+        m.insert("pre_close".into(), json!(9.85));
+        m.insert("gap_pct".into(), json!(1.52));
+        m.insert("vol".into(), json!(1000.0));
+        m.insert("amount".into(), json!(10000.0));
+        m.insert("turnover".into(), json!(1.2));
+        m.insert("volume_ratio".into(), json!(2.0));
+        m.insert("float_mv".into(), json!(100000000.0));
+        m.insert("ts".into(), Value::from(ts));
+        m
+    }
+
+    /// 用可控行情夹具验证 POST /api/auction/capture 的成功采集路径：
+    /// 有效时间戳（当日 09:25~09:29）、覆盖率达标 → 落库 + 按日汇总 + 完成标记 + cached。
+    #[tokio::test]
+    async fn capture_success_path_saves_snapshot_and_marks_day() {
+        let d = crate::time::today_ymd();
+        let ts = format!("{d}092530");
+        let tmp = std::env::temp_dir().join(format!(
+            "oneday-auction-capture-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir temp");
+        let old_data = std::env::var("STOCK_DATA_DIR").ok();
+        let old_url = std::env::var("STOCK_DATABASE_URL").ok();
+        std::env::set_var("STOCK_DATA_DIR", &tmp);
+        std::env::remove_var("STOCK_DATABASE_URL");
+        let cfg = crate::config::Config::load();
+        let state = AppState::new(cfg).await.expect("state");
+        {
+            let mut g = ffs_cache().lock().unwrap_or_else(|e| e.into_inner());
+            *g = (
+                d.clone(),
+                HashMap::from([("600000".to_string(), 1_000_000.0)]),
+            );
+        }
+        let raw = vec![sample_quote(&ts, "600000")];
+        let res = capture_apply(&state, &d, 1, Instant::now(), raw, Vec::new(), 1)
+            .await
+            .expect("capture_apply");
+        assert_eq!(res["date"], d.as_str());
+        assert_eq!(res["status"], "ok");
+        assert_eq!(res["count"], 1);
+        assert_eq!(res["fetched"], 1);
+        assert_eq!(res["kept"], 1);
+        assert_eq!(res["total"], 1);
+        assert_eq!(res["coverage"], 1.0);
+        assert_eq!(res["stale_date"], 0);
+        assert_eq!(res["outside_window"], 0);
+        assert_eq!(res["dead_batches"], 0);
+        assert_eq!(res["free_float_mv"], 1);
+        assert_eq!(res["ts_min"], ts.as_str());
+        assert_eq!(res["ts_max"], ts.as_str());
+        assert_eq!(res["attempt"], 1);
+        // 完成标记与快照落库
+        assert!(crate::db::get_fetch_meta(&state.db, &d, "call_auction")
+            .await
+            .expect("meta")
+            .is_some());
+        let rows = astore::call_auction_rows(&state, &d).await.expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["code"], "600000");
+        assert_eq!(rows[0]["date"], d.as_str());
+        assert_eq!(rows[0]["price"], 10.0);
+        assert_eq!(rows[0]["pre_close"], 9.85);
+        assert_eq!(rows[0]["gap_pct"], 1.52);
+        assert_eq!(rows[0]["vol"], 1000.0);
+        assert_eq!(rows[0]["amount"], 10000.0);
+        assert_eq!(rows[0]["float_mv"], 100_000_000.0);
+        assert_eq!(rows[0]["free_float_mv"], 10_000_000.0);
+        assert_eq!(rows[0]["turnover"], 1.2);
+        assert_eq!(rows[0]["volume_ratio"], 2.0);
+        assert_eq!(rows[0]["captured_at"], ts.as_str());
+        // 按日汇总同步刷新
+        let daily_stats = astore::call_auction_daily_stats(&state, 10)
+            .await
+            .expect("daily_stat");
+        assert!(daily_stats
+            .iter()
+            .any(|r| r.get("date").and_then(Value::as_str) == Some(d.as_str())));
+        // 成功后再次 capture（非 force）命中当日已采集
+        let second = capture(&state, None, false).await.expect("second");
+        assert_eq!(second["status"], "cached");
+        // 装配当日完整快照
+        let snap = snapshot::snapshot_all(&state, &d).await.expect("snap");
+        assert_eq!(snap["total"], 1);
+        {
+            let mut g = ffs_cache().lock().unwrap_or_else(|e| e.into_inner());
+            *g = (String::new(), HashMap::new());
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        match old_data {
+            Some(v) => std::env::set_var("STOCK_DATA_DIR", v),
+            None => std::env::remove_var("STOCK_DATA_DIR"),
+        }
+        match old_url {
+            Some(v) => std::env::set_var("STOCK_DATABASE_URL", v),
+            None => std::env::remove_var("STOCK_DATABASE_URL"),
+        }
+    }
 }

@@ -52,3 +52,31 @@
   - `auction:retry:<today>` 未到期 → `{date,status:"retry_later",count:0,message:"上次采集不完整，冷却中"}`；
   - 无 meta 的当日非窗口时段 → `{status:"empty",fetched:1,kept:0,total:1,outside_window:1,attempt:1}`。
 - 仅真实 09:25~09:30 窗口成功采集分支依赖交易时段，未在本次实测（状态保持 IMPLEMENTED）。
+
+## 成功采集路径夹具对拍（2026-12-24 晚）
+源实现 `auction.capture()` 的核心落库/汇总/缓存路径通过可控行情夹具验证：
+- Rust：`src/modules/auction/mod.rs` 将采集拆为 `capture`（时间门禁/完成标记/冷却/试次）+ `capture_apply`
+  （过滤、自由流通市值、统计、落库、按日汇总、当日缓存）；新增 `#[tokio::test] capture_success_path_saves_snapshot_and_marks_day`，
+  用 `ts=<今日>092530`、`total=1` 的夹具调用 `capture_apply`，断言：
+  - 返回 `status=ok, count=1, fetched=1, kept=1, total=1, coverage=1.0, stale_date=0, outside_window=0,
+    dead_batches=0, free_float_mv=1, ts_min=ts_max=<今日>092530, attempt=1`；
+  - `fetch:call_auction:<today>` 完成标记、`call_auction_snapshot` 1 行（price=10.0, pre_close=9.85,
+    gap_pct=1.52, vol=1000.0, amount=10000.0, float_mv=100000000.0, free_float_mv=10000000.0,
+    turnover=1.2, volume_ratio=2.0, captured_at=<today>092530）、`call_auction_daily_stat` 1 行；
+  - 二次 `capture`（非 force）返回 `{status:"cached",count:0,message:"今日已采集"}`；
+  - `snapshot_all` 装配 `total=1`。
+- Python oracle：同一夹具（monkeypatch `fetcher.fetch_call_auction_spot` 与 `auction._free_float_shares`）
+  调用 `auction.capture()`，实际输出：
+  ```
+  PY capture: {"attempt": 1, "count": 1, "coverage": 1.0, "date": "20261224", "dead_batches": 0, "fetched": 1,
+    "free_float_mv": 1, "kept": 1, "outside_window": 0, "stale_date": 0, "status": "ok", "total": 1,
+    "ts_max": "20261224092530", "ts_min": "20261224092530"}
+  PY row: {"amount": 10000.0, "captured_at": "20261224092530", "code": "600000", "date": "20261224",
+    "float_mv": 100000000.0, "free_float_mv": 10000000.0, "gap_pct": 1.52, "pre_close": 9.85,
+    "price": 10.0, "turnover": 1.2, "vol": 1000.0, "volume_ratio": 2.0}
+  PY meta: True
+  PY daily_stat rows: 1
+  PY second: {"count": 0, "date": "20261224", "message": "今日已采集", "status": "cached"}
+  ```
+  与 Rust 单测断言完全一致。
+- 真实 09:25~09:30 窗口的腾讯实时抓取（`upstream::fetch_call_auction_spot`）仍需真实交易时段验证，已记录为 Q-002/时间窗口依赖。
