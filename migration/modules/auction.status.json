@@ -21,7 +21,7 @@
   },
   "POST /api/auction/capture": {
     "status": "IMPLEMENTED",
-    "test": "oracle 场景对拍均 0 差异：历史日期 20260101 → {status:\"unsupported\",count:0,...,message:\"免费行情只有当下快照，历史日期无法补抓（需 Tushare 付费接口）\"}；force=bad → 422；当日非窗口时段 → {status:\"empty\",fetched:1,kept:0,total:1,outside_window:1,attempt:1}（忽略 fetch_sec）；meta fetch:call_auction:<date> 已存在 → {status:\"cached\",count:0,message:\"今日已采集\"}；meta auction:retry:<date> 未到期 → {status:\"retry_later\",count:0,message:\"上次采集不完整，冷却中\"}。仅真实 09:25~09:30 窗口成功采集分支依赖交易时段未实测",
+    "test": "oracle 场景对拍均 0 差异：历史日期 20260101 → {status:\"unsupported\",count:0,...,message:\"免费行情只有当下快照，历史日期无法补抓（需 Tushare 付费接口）\"}；force=bad → 422；当日非窗口时段 → {status:\"empty\",fetched:1,kept:0,total:1,outside_window:1,attempt:1}（忽略 fetch_sec）；meta fetch:call_auction:<date> 已存在 → {status:\"cached\",count:0,message:\"今日已采集\"}；meta auction:retry:<date> 未到期 → {status:\"retry_later\",count:0,message:\"上次采集不完整，冷却中\"}。仅真实 09:25~09:30 窗口成功采集分支依赖交易时段未实测；单元测试 filter_kept/coverage/completeness/history_days 与源 app/auction_logic.py 行为一致（cargo test auction 通过）",
     "note": "成功采集分支依赖 09:25~09:30 窗口"
   }
 }

@@ -54,17 +54,25 @@ pub fn translate_serde_error(text: &str) -> String {
 
 /// 根据路径推断失败的路径参数名（对齐 FastAPI 校验消息中的 loc 字段）。
 fn guess_path_field(path: &str) -> &'static str {
+    fn is_digits(s: &str) -> bool {
+        !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '-')
+    }
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
-    for i in 0..segs.len().saturating_sub(1) {
-        let cur = segs[i];
-        let next = segs[i + 1];
-        if next.is_empty() || next.chars().all(|c| c.is_ascii_digit() || c == '-') {
+    for i in 1..segs.len() {
+        let seg = segs[i];
+        if is_digits(seg) {
             continue;
         }
-        let field = match cur {
-            "pool" if segs.first() == Some(&"api") && segs.get(1) == Some(&"track") => "tid",
+        // 静态资源名（不是参数段）跳过
+        if matches!(seg, "groups" | "items" | "quote" | "alerts") {
+            continue;
+        }
+        let prev = segs[i - 1];
+        let field = match prev {
             "groups" => "gid",
             "items" => "wid",
+            "pool" if segs.first() == Some(&"api") && segs.get(1) == Some(&"track") => "tid",
+            "watchlist" => "wid",
             "users" => "uid",
             "portfolio" => "pid",
             "game" => "sid",

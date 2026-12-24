@@ -16,17 +16,17 @@
   },
   "PUT /api/users/{uid}": {
     "status": "VERIFIED",
-    "test": "oracle 对拍：更新 display_name/email/role/status 返回 200 且字段一致；非法角色 400；不存在用户 404「用户不存在」",
+    "test": "oracle 对拍：更新 display_name/email/role/status 返回 200 且字段一致；非法角色 400；不存在用户 404「用户不存在」；路径 uid 非整数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "DELETE /api/users/{uid}": {
     "status": "VERIFIED",
-    "test": "oracle 对拍：删除返回 {code:0,data:null,message:\"已删除\"}；重复删除 404「用户不存在」；内置超管/当前登录用户/最后一名超管保护逻辑与源一致",
+    "test": "oracle 对拍：删除返回 {code:0,data:null,message:\"已删除\"}；重复删除 404「用户不存在」；内置超管/当前登录用户/最后一名超管保护逻辑与源一致；路径 uid 非整数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "PUT /api/users/{uid}/password": {
     "status": "VERIFIED",
-    "test": "oracle 对拍：重置密码返回 200「密码已重置，该用户需重新登录」并吊销该用户全部会话；密码短于 6 位 400「密码至少 6 位」",
+    "test": "oracle 对拍：重置密码返回 200「密码已重置，该用户需重新登录」并吊销该用户全部会话；密码短于 6 位 400「密码至少 6 位」；路径 uid 非整数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   }
 }

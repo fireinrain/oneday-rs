@@ -8,7 +8,7 @@
 | Q-001 | 数据库方言 | 原代码设计支持 MySQL/PostgreSQL（`STOCK_DATABASE_URL`），Rust 是否必须支持？当前仅 SQLite。 | 默认 SQLite（与生产 compose 一致），非 sqlite URL 启动时报清晰错误。 | OPEN |
 | Q-002 | 同花顺数据源 | 原项目使用闭源 thsdk 原生库；Rust 无等价 SDK。是否接受用直连 HTTP / 其它公开源复刻？若某些历史数据无法获得如何降级？ | 直连 HTTP 复刻 + 原降级链；数据源差异记录在模块说明。 | OPEN |
 | Q-003 | 农历/玄学 | 原项目用 vendored lunar-python 1.4.8；Rust 重写算法是否以 Python 输出为唯一 oracle？`lunar-python` 是否有许可约束需确认？ | 纯 Rust 重写并以 Python 库输出做 golden tests。 | OPEN |
-| Q-004 | 参数校验文案 | FastAPI/Pydantic 422 message 文案与 Rust 提取器不完全一致，是否要求逐字一致？ | 已按 Pydantic v2 文案对齐常见校验（新增 extract::pydantic_* 助手与 serde 错误翻译，validation 场景 47 步 0 差异）；极端组合仍可能有差异。 | OPEN |
+| Q-004 | 参数校验文案 | FastAPI/Pydantic 422 message 文案与 Rust 提取器不完全一致，是否要求逐字一致？ | 已按 Pydantic v2 文案对齐：基于 openapi.json 自动生成 189 个非法入参用例，Python TestClient vs Rust axum **189/189 0 差异**（`TOTAL cases=189 same=189 diff=0`）。 | CLOSED |
 | Q-005 | 新增运维探针 | 按迁移规范新增 `/health/live`、`/health/ready`，是否可保留在最终生产？ | 保留（不影响原 `/api/health`）。 | OPEN |
 | Q-006 | 请求限制 | 新增 16MiB body 上限与 300s 单请求超时，原 FastAPI 无显式限制；是否可能影响某些大导入/长请求？ | 采用 16MiB/300s；如存在更大请求再调整。 | OPEN |
 | Q-007 | 原实现公开写接口 | `hot_rank` 等模块部分写/触发抓取接口原 main 未挂权限依赖；是否保持原样（兼容优先）还是补权限？ | 按规范“不擅自改认证逻辑”保持原样。 | OPEN |

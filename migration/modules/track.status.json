@@ -71,7 +71,7 @@
   },
   "POST /api/track/purge": {
     "status": "VERIFIED",
-    "test": "oracle 对拍 purge_track_dead(days=7)：dry_run=true 返回完全一致（total=176 daily=1335 by_rule terminal=142/bearish=34/overdue=0）；dry_run=false 返回完全一致（deleted=176），删除后 track_pool 2264 行 / track_daily 4420 行两边一致",
+    "test": "oracle 对拍 purge_track_dead(days=7)：dry_run=true 返回完全一致（total=176 daily=1335 by_rule terminal=142/bearish=34/overdue=0）；dry_run=false 返回完全一致（deleted=176），删除后 track_pool 2264 行 / track_daily 4420 行两边一致；oracle 场景对拍 confirm/exit/delete 0 差异；dry_run 大小写不敏感（True/False 与源一致，修正前 True 被误判非法）",
     "note": "默认 dry_run=true 只预览"
   }
 }

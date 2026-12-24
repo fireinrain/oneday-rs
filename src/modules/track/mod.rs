@@ -456,13 +456,10 @@ async fn catch_up(
 
 #[derive(Deserialize)]
 struct PurgeQuery {
-    #[serde(default = "default_true")]
-    dry_run: bool,
+    #[serde(default)]
+    dry_run: Option<String>,
     #[serde(default = "default_max_track_days")]
     days: i64,
-}
-fn default_true() -> bool {
-    true
 }
 fn default_max_track_days() -> i64 {
     MAX_TRACK_DAYS
@@ -474,8 +471,11 @@ async fn purge(
     ApiQuery(q): ApiQuery<PurgeQuery>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("data:write")?;
+    // Python `dry_run: bool = Query(True)`：接受大小写不敏感的 true/false/1/0/on/off/yes/no
+    let dry_run =
+        crate::extract::pydantic_bool_opt("dry_run", q.dry_run.as_deref())?.unwrap_or(true);
     Ok(success(
-        repository::purge_track_dead(&state, q.days, q.dry_run).await?,
+        repository::purge_track_dead(&state, q.days, dry_run).await?,
     ))
 }
 

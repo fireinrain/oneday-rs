@@ -21,12 +21,12 @@
   },
   "DELETE /api/watchlist/{wid}": {
     "status": "VERIFIED",
-    "test": "oracle 场景对拍 0 差异",
+    "test": "oracle 场景对拍 0 差异；非法路径参数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "PUT /api/watchlist/{wid}/alerts": {
     "status": "VERIFIED",
-    "test": "oracle 场景对拍 0 差异（6 个提醒字段）",
+    "test": "oracle 场景对拍 0 差异（6 个提醒字段）；非法路径参数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "GET /api/watchlist/quote": {
@@ -61,7 +61,7 @@
   },
   "DELETE /api/watchlist/groups/{gid}/items/{wid}": {
     "status": "VERIFIED",
-    "test": "oracle 场景对拍 0 差异",
+    "test": "oracle 场景对拍 0 差异；非法路径参数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "GET /api/zengzt/pool": {

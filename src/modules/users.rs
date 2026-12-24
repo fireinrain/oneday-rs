@@ -1,12 +1,12 @@
 //! 用户与权限管理接口（仅 super_admin）。
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use crate::db::{self, DbVal, RowMap};
 use crate::error::AppError;
-use crate::extract::{ApiJson, ApiQuery};
+use crate::extract::{ApiJson, ApiPath, ApiQuery};
 use crate::response::{paginated, success, success_msg};
 use crate::security::{self, AuthUser, PERMISSIONS, ROLE_ORDER};
 use crate::state::AppState;
@@ -153,7 +153,7 @@ async fn create_user(
 async fn update_user(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(uid): Path<i64>,
+    ApiPath(uid): ApiPath<i64>,
     ApiJson(body): ApiJson<Value>,
 ) -> Result<Json<Value>, AppError> {
     user.require_perm("user:manage")?;
@@ -230,7 +230,7 @@ async fn update_user(
 async fn delete_user(
     State(state): State<AppState>,
     admin: AuthUser,
-    Path(uid): Path<i64>,
+    ApiPath(uid): ApiPath<i64>,
 ) -> Result<Json<Value>, AppError> {
     admin.require_perm("user:manage")?;
     let Some(target) = security::get_user(&state, uid).await? else {
@@ -259,7 +259,7 @@ async fn delete_user(
 async fn reset_password(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(uid): Path<i64>,
+    ApiPath(uid): ApiPath<i64>,
     ApiJson(body): ApiJson<Value>,
 ) -> Result<Json<Value>, AppError> {
     user.require_perm("user:manage")?;

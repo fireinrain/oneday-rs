@@ -28,3 +28,20 @@ FFS_BIND=127.0.0.1:18080 ./target/debug/oneday-rs
 ## Rust 测试
 - 单元/集成测试：`cargo test`（包含路由级 Tower `oneshot`、临时 SQLite fixture、缓存键、认证哈希、分页/错误信封）。
 - 静态检查：`cargo fmt --check`、`cargo clippy -- -D warnings`（或记录历史 warning）。
+
+## 本次执行结果（2026-12-24）
+自动化对拍脚本（临时目录，输出已记录到各模块文档 / status.json）：
+1. **GET 全量 HTTP 对拍**：Python TestAPI TestClient（带会话 token）vs Rust axum HTTP，同一 DB 副本，
+   覆盖 133 个 GET/门禁用例：129 个 0 差异；4 个仅动态字段（`update_time` 跨分钟、`db_size.bytes` 文件大小、
+   `checked_at` 跨秒、`indices/kline` 非法入参文案已在后续对齐）。
+2. **校验文案矩阵**：从 `migration/audit/openapi.json` 自动生成 189 个非法入参用例（min-1 / max+1 / 非整数 /
+   空串 / 非法 bool / pattern 不符 / 缺少必填 / 路径参数非整数）：
+   `TOTAL cases=189 same=189 diff=0`。
+3. **写接口场景对拍**（同一 DB 副本、Python TestClient vs Rust axum）：
+   - validation 47/47、diary 10/10、track 9/9、ff_import 3/3、watchlist 14/14、data_admin 14/14、
+     data_fetch 3/3、portfolio 11/11、misc_writes 6/6、network_writes 3/3、game 7 步（仅随机 task_id/
+     时间戳不同）；
+   - 小库 fixture：backup 5/5、backup_cancel 4/4、kline_backfill 3/3、today 1/1、today_fetch 1/1、
+     daily_run 1/1（+ light_only 完整执行两边 result=[]）、auction_today 1/1、nt_mock 6/6、nt_trace 6/6、
+     cb_backfill 1/1、users 写接口 12 步。
+4. **最终路由状态**：`migration/route_status.json` 171 条：168 VERIFIED / 3 IMPLEMENTED / 0 NOT_STARTED。

@@ -21,7 +21,7 @@
   },
   "POST /api/auction/capture": {
     "status": "IMPLEMENTED",
-    "test": "oracle 场景对拍均 0 差异：历史日期 20260101 → {status:\"unsupported\",count:0,...,message:\"免费行情只有当下快照，历史日期无法补抓（需 Tushare 付费接口）\"}；force=bad → 422；当日非窗口时段 → {status:\"empty\",fetched:1,kept:0,total:1,outside_window:1,attempt:1}（忽略 fetch_sec）；meta fetch:call_auction:<date> 已存在 → {status:\"cached\",count:0,message:\"今日已采集\"}；meta auction:retry:<date> 未到期 → {status:\"retry_later\",count:0,message:\"上次采集不完整，冷却中\"}。仅真实 09:25~09:30 窗口成功采集分支依赖交易时段未实测",
+    "test": "oracle 场景对拍均 0 差异：历史日期 20260101 → {status:\"unsupported\",count:0,...,message:\"免费行情只有当下快照，历史日期无法补抓（需 Tushare 付费接口）\"}；force=bad → 422；当日非窗口时段 → {status:\"empty\",fetched:1,kept:0,total:1,outside_window:1,attempt:1}（忽略 fetch_sec）；meta fetch:call_auction:<date> 已存在 → {status:\"cached\",count:0,message:\"今日已采集\"}；meta auction:retry:<date> 未到期 → {status:\"retry_later\",count:0,message:\"上次采集不完整，冷却中\"}。仅真实 09:25~09:30 窗口成功采集分支依赖交易时段未实测；单元测试 filter_kept/coverage/completeness/history_days 与源 app/auction_logic.py 行为一致（cargo test auction 通过）",
     "note": "成功采集分支依赖 09:25~09:30 窗口"
   },
   "POST /api/auth/login": {
@@ -536,67 +536,67 @@
   },
   "GET /api/strategies": {
     "status": "VERIFIED",
-    "test": "oracle registry.STRATEGIES 0 差异（equal: True keys: 9）；HTTP 未登录 401 / 带令牌 200；oracle HTTP 对拍 0 差异",
+    "test": "oracle registry.STRATEGIES 0 差异（equal: True keys: 9）；HTTP 未登录 401 / 带令牌 200；oracle HTTP 对拍 0 差异；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": "本轮补上 pick:run 权限（对齐 main.py router 级依赖）"
   },
   "POST /api/pick": {
     "status": "VERIFIED",
-    "test": "oracle 36 组（9 策略 × buy_timing × include_avoid）run_pick 0 差异；HTTP 提交任务+轮询结果 38 picks 0 差异；非交易日任务错误文案一致",
+    "test": "oracle 36 组（9 策略 × buy_timing × include_avoid）run_pick 0 差异；HTTP 提交任务+轮询结果 38 picks 0 差异；非交易日任务错误文案一致；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": ""
   },
   "GET /api/pick-perf/summary": {
     "status": "VERIFIED",
-    "test": "oracle 对拍 4 组条件（空区间/带区间 × include_avoid 开关）strategies+overlap+dates+counts+pending 全字段 0 差异；oracle HTTP 对拍 0 差异",
+    "test": "oracle 对拍 4 组条件（空区间/带区间 × include_avoid 开关）strategies+overlap+dates+counts+pending 全字段 0 差异；oracle HTTP 对拍 0 差异；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": "只读聚合，不依赖选股引擎；本轮仅改为严格 bool 解析"
   },
   "GET /api/pick-perf/reconcile": {
     "status": "VERIFIED",
-    "test": "oracle reconcile20261009 结果与落库行 0 差异；HTTP max_age 非法/越界 422、未登录 401、合法 200 返回 {ok,dates,detail,pending}",
+    "test": "oracle reconcile20261009 结果与落库行 0 差异；HTTP max_age 非法/越界 422、未登录 401、合法 200 返回 {ok,dates,detail,pending}；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": ""
   },
   "GET /api/pick-perf/rows": {
     "status": "VERIFIED",
-    "test": "冒烟 6826 行分页 / 过滤 1168 行 / page_size 校验 422；本轮 include_avoid 严格 bool 422；oracle HTTP 对拍 0 差异",
+    "test": "冒烟 6826 行分页 / 过滤 1168 行 / page_size 校验 422；本轮 include_avoid 严格 bool 422；oracle HTTP 对拍 0 差异；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": ""
   },
   "GET /api/pick-perf/signals": {
     "status": "VERIFIED",
-    "test": "oracle 对拍 5 组（默认/close+noavoid/source=none/ma-break 含回避/ma-break noavoid）全字段 0 差异；非法 include_avoid 422；oracle HTTP 对拍 0 差异",
+    "test": "oracle 对拍 5 组（默认/close+noavoid/source=none/ma-break 含回避/ma-break noavoid）全字段 0 差异；非法 include_avoid 422；oracle HTTP 对拍 0 差异；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": "路由已注册；status.json 已登记"
   },
   "POST /api/pick-perf/run": {
     "status": "VERIFIED",
-    "test": "oracle fresh/reuse/awaiting/nokline/force/reconcile 6 场景结果与 strategy_pick_perf+pick_perf_snapshot 行 0 差异；HTTP /api/pick-perf/run?dates=20261223 任务结果 0 差异；非法 days/force 422、未登录 401",
+    "test": "oracle fresh/reuse/awaiting/nokline/force/reconcile 6 场景结果与 strategy_pick_perf+pick_perf_snapshot 行 0 差异；HTTP /api/pick-perf/run?dates=20261223 任务结果 0 差异；非法 days/force 422、未登录 401；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": "awaiting 未补未来日线时因外部抓数源差异（Q-002）出现差异，确定性副本 0 差异"
   },
   "GET /api/pick-perf/task/{tid}": {
     "status": "VERIFIED",
-    "test": "冒烟 未知任务 404；未登录 401；oracle HTTP 对拍 0 差异",
+    "test": "冒烟 未知任务 404；未登录 401；oracle HTTP 对拍 0 差异；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": ""
   },
   "GET /api/pick/task/{tid}": {
     "status": "VERIFIED",
-    "test": "冒烟 未知任务 404；oracle HTTP 对拍 0 差异",
+    "test": "冒烟 未知任务 404；oracle HTTP 对拍 0 差异；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": ""
   },
   "POST /api/backtest": {
     "status": "VERIFIED",
-    "test": "oracle backtest 3 组（stock-skill/zhaban-dip-buy/closing-5pct 自定义 params）0 差异；HTTP 任务结果 0 差异，backtest_runs.params_json 与 metrics_json 与 Python 完全一致；缺 start 422、未登录 401",
+    "test": "oracle backtest 3 组（stock-skill/zhaban-dip-buy/closing-5pct 自定义 params）0 差异；HTTP 任务结果 0 差异，backtest_runs.params_json 与 metrics_json 与 Python 完全一致；缺 start 422、未登录 401；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": "保留源 compute_metrics 中 pnls 变量覆盖导致的 avg_pnl/best/worst 口径"
   },
   "GET /api/backtest/task/{tid}": {
     "status": "VERIFIED",
-    "test": "冒烟 未知任务 404；oracle HTTP 对拍 0 差异",
+    "test": "冒烟 未知任务 404；oracle HTTP 对拍 0 差异；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": ""
   },
   "GET /api/backtest/runs": {
     "status": "VERIFIED",
-    "test": "冒烟 真实回测历史 limit=2；oracle HTTP 对拍 0 差异",
+    "test": "冒烟 真实回测历史 limit=2；oracle HTTP 对拍 0 差异；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": ""
   },
   "GET /api/stock/{code}/kline": {
     "status": "VERIFIED",
-    "test": "冒烟 游客只读 + 管理员令牌触发补抓；oracle HTTP 对拍 0 差异",
+    "test": "冒烟 游客只读 + 管理员令牌触发补抓；oracle HTTP 对拍 0 差异；非法入参校验矩阵 0 差异（include_avoid/force 非布尔 422 文案已对齐）",
     "note": ""
   },
   "GET /api/health": {
@@ -686,7 +686,7 @@
   },
   "POST /api/track/purge": {
     "status": "VERIFIED",
-    "test": "oracle 对拍 purge_track_dead(days=7)：dry_run=true 返回完全一致（total=176 daily=1335 by_rule terminal=142/bearish=34/overdue=0）；dry_run=false 返回完全一致（deleted=176），删除后 track_pool 2264 行 / track_daily 4420 行两边一致",
+    "test": "oracle 对拍 purge_track_dead(days=7)：dry_run=true 返回完全一致（total=176 daily=1335 by_rule terminal=142/bearish=34/overdue=0）；dry_run=false 返回完全一致（deleted=176），删除后 track_pool 2264 行 / track_daily 4420 行两边一致；oracle 场景对拍 confirm/exit/delete 0 差异；dry_run 大小写不敏感（True/False 与源一致，修正前 True 被误判非法）",
     "note": "默认 dry_run=true 只预览"
   },
   "GET /api/users": {
@@ -706,17 +706,17 @@
   },
   "PUT /api/users/{uid}": {
     "status": "VERIFIED",
-    "test": "oracle 对拍：更新 display_name/email/role/status 返回 200 且字段一致；非法角色 400；不存在用户 404「用户不存在」",
+    "test": "oracle 对拍：更新 display_name/email/role/status 返回 200 且字段一致；非法角色 400；不存在用户 404「用户不存在」；路径 uid 非整数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "DELETE /api/users/{uid}": {
     "status": "VERIFIED",
-    "test": "oracle 对拍：删除返回 {code:0,data:null,message:\"已删除\"}；重复删除 404「用户不存在」；内置超管/当前登录用户/最后一名超管保护逻辑与源一致",
+    "test": "oracle 对拍：删除返回 {code:0,data:null,message:\"已删除\"}；重复删除 404「用户不存在」；内置超管/当前登录用户/最后一名超管保护逻辑与源一致；路径 uid 非整数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "PUT /api/users/{uid}/password": {
     "status": "VERIFIED",
-    "test": "oracle 对拍：重置密码返回 200「密码已重置，该用户需重新登录」并吊销该用户全部会话；密码短于 6 位 400「密码至少 6 位」",
+    "test": "oracle 对拍：重置密码返回 200「密码已重置，该用户需重新登录」并吊销该用户全部会话；密码短于 6 位 400「密码至少 6 位」；路径 uid 非整数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "GET /api/watchlist": {
@@ -741,12 +741,12 @@
   },
   "DELETE /api/watchlist/{wid}": {
     "status": "VERIFIED",
-    "test": "oracle 场景对拍 0 差异",
+    "test": "oracle 场景对拍 0 差异；非法路径参数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "PUT /api/watchlist/{wid}/alerts": {
     "status": "VERIFIED",
-    "test": "oracle 场景对拍 0 差异（6 个提醒字段）",
+    "test": "oracle 场景对拍 0 差异（6 个提醒字段）；非法路径参数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "GET /api/watchlist/quote": {
@@ -781,7 +781,7 @@
   },
   "DELETE /api/watchlist/groups/{gid}/items/{wid}": {
     "status": "VERIFIED",
-    "test": "oracle 场景对拍 0 差异",
+    "test": "oracle 场景对拍 0 差异；非法路径参数 422 文案对齐（校验矩阵 0 差异）",
     "note": ""
   },
   "GET /api/zengzt/pool": {

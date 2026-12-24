@@ -161,7 +161,7 @@ pub(super) fn parse_query_bool(
             "true" | "1" | "yes" | "on" | "y" | "t" => Ok(true),
             "false" | "0" | "no" | "off" | "n" | "f" => Ok(false),
             _ => Err(AppError::unprocessable(format!(
-                "query.{field}: Input should be a valid boolean"
+                "{field}: Input should be a valid boolean, unable to interpret input"
             ))),
         },
     }
