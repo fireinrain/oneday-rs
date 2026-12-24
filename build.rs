@@ -30,6 +30,8 @@ fn main() {
     let out_dir = env::var("OUT_DIR").unwrap_or_else(|_| ".".to_string());
 
     println!("cargo:rerun-if-changed=web/vite-app/dist");
+    // 目录被移除/重建时 dist 自身 mtime 可能回退，父目录 mtime 一定会变化
+    println!("cargo:rerun-if-changed=web/vite-app");
     println!("cargo:rerun-if-changed=build.rs");
 
     let mut files: Vec<(String, String)> = Vec::new();
