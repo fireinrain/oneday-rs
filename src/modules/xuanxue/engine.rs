@@ -37,8 +37,7 @@ pub async fn daily_signal(
 ) -> AppResult<Value> {
     let d = crate::time::parse_ymd(date)
         .ok_or_else(|| AppError::bad_request("date 须为 8 位日期 YYYYMMDD"))?;
-    let cal = daily::daily(d)
-        .ok_or_else(|| AppError::bad_request("日期超出农历数据范围（1900~2100）"))?;
+    let cal = daily::daily(d).ok_or_else(|| AppError::bad_request("日期超出农历数据范围"))?;
 
     let mut wx_count: HashMap<&str, i64> = HashMap::new();
     for r in limit_up_rows {

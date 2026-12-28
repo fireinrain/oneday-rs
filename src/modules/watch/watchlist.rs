@@ -401,14 +401,18 @@ async fn delete_group(
 ) -> AppResult<Json<Value>> {
     user.require_perm("watchlist:write")?;
     let mut tx = state.db.begin().await?;
-    sqlx::query("DELETE FROM watchlist_group_item WHERE group_id = ?")
-        .bind(gid)
-        .execute(&mut *tx)
-        .await?;
-    let res = sqlx::query("DELETE FROM watchlist_group WHERE id = ?")
-        .bind(gid)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(&crate::db::dialect_sql(
+        "DELETE FROM watchlist_group_item WHERE group_id = ?",
+    ))
+    .bind(gid)
+    .execute(&mut *tx)
+    .await?;
+    let res = sqlx::query(&crate::db::dialect_sql(
+        "DELETE FROM watchlist_group WHERE id = ?",
+    ))
+    .bind(gid)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     if res.rows_affected() == 0 {
         return Err(AppError::not_found("分组不存在"));
@@ -500,8 +504,10 @@ async fn remove_many(state: &AppState, ids: &[i64]) -> AppResult<u64> {
     }
     let ph = vec!["?"; clean.len()].join(",");
     let mut tx = state.db.begin().await?;
-    let sql1 = format!("DELETE FROM watchlist_group_item WHERE watchlist_id IN ({ph})");
-    let sql2 = format!("DELETE FROM watchlist WHERE id IN ({ph})");
+    let sql1 = crate::db::dialect_sql(&format!(
+        "DELETE FROM watchlist_group_item WHERE watchlist_id IN ({ph})"
+    ));
+    let sql2 = crate::db::dialect_sql(&format!("DELETE FROM watchlist WHERE id IN ({ph})"));
     let mut q1 = sqlx::query(&sql1);
     let mut q2 = sqlx::query(&sql2);
     for b in &clean {
@@ -662,7 +668,9 @@ async fn import_all(
     let mut code_ids: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     for chunk in order.chunks(400) {
         let ph = vec!["?"; chunk.len()].join(",");
-        let sql = format!("SELECT code, id FROM watchlist WHERE code IN ({ph})");
+        let sql = crate::db::dialect_sql(&format!(
+            "SELECT code, id FROM watchlist WHERE code IN ({ph})"
+        ));
         let mut q = sqlx::query(&sql);
         for c in chunk {
             q = q.bind(c);
@@ -674,9 +682,11 @@ async fn import_all(
             code_ids.insert(code, id);
         }
     }
-    let max_order: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), -1) FROM watchlist")
-        .fetch_one(&mut *tx)
-        .await?;
+    let max_order: i64 = sqlx::query_scalar(&crate::db::dialect_sql(
+        "SELECT COALESCE(MAX(sort_order), -1) FROM watchlist",
+    ))
+    .fetch_one(&mut *tx)
+    .await?;
     let new_codes: Vec<&String> = order
         .iter()
         .filter(|c| !code_ids.contains_key(*c))
@@ -686,10 +696,10 @@ async fn import_all(
             .get(*c)
             .and_then(|q| q.get("price"))
             .and_then(Value::as_f64);
-        sqlx::query(
+        sqlx::query(&crate::db::dialect_sql(
             "INSERT INTO watchlist (code, name, kind, sort_order, add_price, created_at, updated_at) \
              VALUES (?, ?, 'stock', ?, ?, ?, ?)",
-        )
+        ))
         .bind(*c)
         .bind(names.get(*c).cloned().unwrap_or_default())
         .bind(max_order + i as i64 + 1)
@@ -702,7 +712,9 @@ async fn import_all(
     if !new_codes.is_empty() {
         for chunk in new_codes.chunks(400) {
             let ph = vec!["?"; chunk.len()].join(",");
-            let sql = format!("SELECT code, id FROM watchlist WHERE code IN ({ph})");
+            let sql = crate::db::dialect_sql(&format!(
+                "SELECT code, id FROM watchlist WHERE code IN ({ph})"
+            ));
             let mut q = sqlx::query(&sql);
             for c in chunk {
                 q = q.bind(*c);
@@ -717,17 +729,20 @@ async fn import_all(
     }
 
     let mut group_ids: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    for r in sqlx::query("SELECT id, name FROM watchlist_group")
-        .fetch_all(&mut *tx)
-        .await?
+    for r in sqlx::query(&crate::db::dialect_sql(
+        "SELECT id, name FROM watchlist_group",
+    ))
+    .fetch_all(&mut *tx)
+    .await?
     {
         use sqlx::Row;
         group_ids.insert(r.try_get("name")?, r.try_get("id")?);
     }
-    let mut gmax: i64 =
-        sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), -1) FROM watchlist_group")
-            .fetch_one(&mut *tx)
-            .await?;
+    let mut gmax: i64 = sqlx::query_scalar(&crate::db::dialect_sql(
+        "SELECT COALESCE(MAX(sort_order), -1) FROM watchlist_group",
+    ))
+    .fetch_one(&mut *tx)
+    .await?;
     let mut groups_created = 0usize;
     let mut groups_reused = 0usize;
     for (gname, codes) in &norm_groups {
@@ -738,24 +753,36 @@ async fn import_all(
             }
             None => {
                 gmax += 1;
-                let res = sqlx::query(
+                let insert_sql = crate::db::dialect_sql(
                     "INSERT INTO watchlist_group (name, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                )
-                .bind(gname)
-                .bind(gmax)
-                .bind(&now)
-                .bind(&now)
-                .execute(&mut *tx)
-                .await?;
-                let gid = res.last_insert_rowid();
+                );
+                let gid = if crate::db::dialect() == crate::db::Dialect::Postgres {
+                    let qsql = format!("{insert_sql} RETURNING id");
+                    sqlx::query_scalar::<_, i64>(&qsql)
+                        .bind(gname)
+                        .bind(gmax)
+                        .bind(&now)
+                        .bind(&now)
+                        .fetch_one(&mut *tx)
+                        .await?
+                } else {
+                    let res = sqlx::query(&insert_sql)
+                        .bind(gname)
+                        .bind(gmax)
+                        .bind(&now)
+                        .bind(&now)
+                        .execute(&mut *tx)
+                        .await?;
+                    res.last_insert_id().unwrap_or(0)
+                };
                 group_ids.insert(gname.clone(), gid);
                 groups_created += 1;
                 gid
             }
         };
-        let mut cur: i64 = sqlx::query_scalar(
+        let mut cur: i64 = sqlx::query_scalar(&crate::db::dialect_sql(
             "SELECT COALESCE(MAX(sort_order), -1) FROM watchlist_group_item WHERE group_id = ?",
-        )
+        ))
         .bind(gid)
         .fetch_one(&mut *tx)
         .await?;
@@ -763,9 +790,9 @@ async fn import_all(
             let Some(wid) = code_ids.get(c).copied() else {
                 continue;
             };
-            let exist: Option<i64> = sqlx::query_scalar(
+            let exist: Option<i64> = sqlx::query_scalar(&crate::db::dialect_sql(
                 "SELECT id FROM watchlist_group_item WHERE group_id = ? AND watchlist_id = ?",
-            )
+            ))
             .bind(gid)
             .bind(wid)
             .fetch_optional(&mut *tx)
@@ -774,10 +801,10 @@ async fn import_all(
                 continue;
             }
             cur += 1;
-            sqlx::query(
+            sqlx::query(&crate::db::dialect_sql(
                 "INSERT INTO watchlist_group_item (group_id, watchlist_id, sort_order, created_at) \
                  VALUES (?, ?, ?, ?)",
-            )
+            ))
             .bind(gid)
             .bind(wid)
             .bind(cur)
@@ -789,9 +816,9 @@ async fn import_all(
 
     if let Some(target) = target_group_id {
         if !row_codes.is_empty() {
-            let mut cur: i64 = sqlx::query_scalar(
+            let mut cur: i64 = sqlx::query_scalar(&crate::db::dialect_sql(
                 "SELECT COALESCE(MAX(sort_order), -1) FROM watchlist_group_item WHERE group_id = ?",
-            )
+            ))
             .bind(target)
             .fetch_one(&mut *tx)
             .await?;
@@ -799,9 +826,9 @@ async fn import_all(
                 let Some(wid) = code_ids.get(c).copied() else {
                     continue;
                 };
-                let exist: Option<i64> = sqlx::query_scalar(
+                let exist: Option<i64> = sqlx::query_scalar(&crate::db::dialect_sql(
                     "SELECT id FROM watchlist_group_item WHERE group_id = ? AND watchlist_id = ?",
-                )
+                ))
                 .bind(target)
                 .bind(wid)
                 .fetch_optional(&mut *tx)
@@ -810,10 +837,10 @@ async fn import_all(
                     continue;
                 }
                 cur += 1;
-                sqlx::query(
+                sqlx::query(&crate::db::dialect_sql(
                     "INSERT INTO watchlist_group_item (group_id, watchlist_id, sort_order, created_at) \
                      VALUES (?, ?, ?, ?)",
-                )
+                ))
                 .bind(target)
                 .bind(wid)
                 .bind(cur)

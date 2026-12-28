@@ -2,16 +2,12 @@
 pub mod calendar;
 pub mod daily;
 pub mod engine;
-pub mod jieqi_data;
 pub mod lunar;
-#[allow(dead_code)]
-pub mod lunar_year_data;
 pub mod predictor;
 
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
-use chrono::Datelike;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -352,26 +348,40 @@ async fn calendar_month(
     let raw = q
         .month
         .ok_or_else(|| AppError::unprocessable("month: Field required"))?;
-    // 对齐源实现：`y, m = int(month[:4]), int(month[4:6]); date_of(y, m, 1)`
-    // 非法输入在 Python 中触发未捕获 ValueError → 500「服务器内部错误」，此处同样返回 500。
-    let chars: Vec<char> = raw.chars().collect();
-    let y_str: String = chars.iter().take(4).collect();
-    let m_str: String = chars.iter().skip(4).take(2).collect();
-    let y: i32 = y_str
-        .trim()
+    // Q-011：`month` 须为合法 YYYYMM；与 Python 源统一为 422 校验错误（不再泄漏为 500）。
+    if raw.len() != 6 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AppError::unprocessable(
+            "month: String should match pattern '^\\d{6}$'",
+        ));
+    }
+    let y: i32 = raw[0..4]
         .parse()
-        .map_err(|_| AppError::Other(format!("invalid month: {raw}")))?;
-    let m: u32 = m_str
-        .trim()
+        .map_err(|_| AppError::unprocessable("month: Input should be a valid month"))?;
+    let m: u32 = raw[4..6]
         .parse()
-        .map_err(|_| AppError::Other(format!("invalid month: {raw}")))?;
-    if !(1..=9999).contains(&y) {
-        return Err(AppError::Other(format!("invalid month: {raw}")));
+        .map_err(|_| AppError::unprocessable("month: Input should be a valid month"))?;
+    if !(1800..=2200).contains(&y) || !(1..=12).contains(&m) {
+        return Err(AppError::unprocessable(
+            "month: Input should be a valid month",
+        ));
     }
     let first = chrono::NaiveDate::from_ymd_opt(y, m, 1)
-        .ok_or_else(|| AppError::Other(format!("invalid month: {raw}")))?;
+        .ok_or_else(|| AppError::unprocessable("month: Input should be a valid month"))?;
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let dim: i64 = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => unreachable!(),
+    };
     let start = first.format("%Y%m%d").to_string();
-    let end = (first + chrono::Duration::days(31))
+    let end = (first + chrono::Duration::days(dim - 1))
         .format("%Y%m%d")
         .to_string();
     // 统计窗口内每个交易日的涨停家数（Q-012：已与 Python 源同步修复为真实计数；
@@ -385,8 +395,8 @@ async fn calendar_month(
         }
     }
     let mut days: Vec<Value> = Vec::new();
-    let mut cursor = first;
-    while cursor.month() == m {
+    for offset in 0..dim {
+        let cursor = first + chrono::Duration::days(offset);
         let d = cursor.format("%Y%m%d").to_string();
         if let Some(mut c) = daily::daily(cursor) {
             if let Value::Object(ref mut obj) = c {
@@ -397,7 +407,6 @@ async fn calendar_month(
             }
             days.push(c);
         }
-        cursor += chrono::Duration::days(1);
     }
     Ok(success(json!({"month": raw, "days": days})))
 }
@@ -423,8 +432,7 @@ async fn calendar_route(
     }
     let date = crate::time::parse_ymd(&raw)
         .ok_or_else(|| AppError::unprocessable("date: Input should be a valid date"))?;
-    let v = daily::daily(date)
-        .ok_or_else(|| AppError::bad_request("日期超出农历数据范围（1900~2100）"))?;
+    let v = daily::daily(date).ok_or_else(|| AppError::bad_request("日期超出农历数据范围"))?;
     Ok(success(v))
 }
 

@@ -341,7 +341,13 @@ pub async fn run_analysis(state: &AppState) -> AppResult<Value> {
         let mut tx = state.db.begin().await?;
         for code in &codes_list {
             let name = name_map.get(code).cloned().unwrap_or_default();
-            sqlx::query("INSERT OR REPLACE INTO nt_stock_basic (ts_code, name) VALUES (?, ?)")
+            let sql = crate::db::dialect_sql(&crate::db::upsert_sql_for(
+                crate::db::dialect(),
+                "nt_stock_basic",
+                &["ts_code", "name"],
+                &["ts_code"],
+            ));
+            sqlx::query(&sql)
                 .bind(code)
                 .bind(name)
                 .execute(&mut *tx)
@@ -503,7 +509,7 @@ pub async fn run_analysis(state: &AppState) -> AppResult<Value> {
         }));
     }
     let mut tx = state.db.begin().await?;
-    sqlx::query("DELETE FROM nt_positions_analysis")
+    sqlx::query(&crate::db::dialect_sql("DELETE FROM nt_positions_analysis"))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -595,10 +601,11 @@ async fn repair_analysis_inner(state: &AppState) -> AppResult<i64> {
                 DbVal::from_json(&pc),
                 DbVal::Int(id),
             ];
-            let mut q = sqlx::query(
+            let upd_sql = crate::db::dialect_sql(
                 "UPDATE nt_positions_analysis SET est_cost_opt=?, est_cost_con=?, \
                  profit_rate_opt=?, profit_rate_con=? WHERE id=?",
             );
+            let mut q = sqlx::query(&upd_sql);
             for b in binds {
                 q = match b {
                     DbVal::Null => q.bind(Option::<String>::None),

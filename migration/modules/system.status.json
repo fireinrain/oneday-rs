@@ -13,5 +13,10 @@
     "status": "VERIFIED",
     "test": "oracle HTTP 对拍 0 差异",
     "note": "year<=0 取当前年份；缺失年份通过新浪交易日历补拉（src/calendar.rs）"
+  },
+  "GET /api/ready": {
+    "status": "VERIFIED",
+    "test": "oracle HTTP 对拍 0 差异（数据库可用 200 {code:0,message:\"ok\",data:{status:\"ready\"}}；不可用 503 数据库不可用）",
+    "note": "Q-005：移除迁移期新增的 /health/live、/health/ready，仅保留与源一致的 /api/health、/api/ready"
   }
 }

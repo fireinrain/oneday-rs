@@ -45,3 +45,10 @@ FFS_BIND=127.0.0.1:18080 ./target/debug/oneday-rs
      daily_run 1/1（+ light_only 完整执行两边 result=[]）、auction_today 1/1、nt_mock 6/6、nt_trace 6/6、
      cb_backfill 1/1、users 写接口 12 步。
 4. **最终路由状态**：`migration/route_status.json` 171 条：168 VERIFIED / 3 IMPLEMENTED / 0 NOT_STARTED。
+
+## 多数据库与 Q-011 回归（2026-12-28）
+- `validation_matrix.py`：`generated cases: 189`、`TOTAL cases=189 same=189 diff=0`（Python FastAPI vs Rust axum）。
+- `cargo test`：203 passed（含 `db::tests::legacy_schema_auto_migrates_without_data_loss`）。
+- MySQL 8 / PostgreSQL 17 容器：自动建表 49 张、108 个 GET 仅 3 个预期外部源 503；diary/watchlist/portfolio/users 写流程响应一致；逻辑备份 zip 下载与恢复新库成功。
+- Q-011：`/api/xuanxue/calendar/month` 非法 `month`（`abc`、`2026-12`、`202613`、`999912` 等）两端均 422，文案一致；`202601` 正常 200；`000000`/`170001` 等年限外 422。
+- `oracle_compare.py all` 说明：当前 Python 源工作树存在大量未提交的新功能（价格迁移 `auto_migrate`/`adj_factor`、qfq 回测、`price_migration`/`frac_shares` 等）且基准库未迁移新表，导致 `oracle_compare` 出现源端 500 与源新增字段差异；另有实时行情/同花顺/cb-volume 网络波动。已确认新增 `/api/ready` 与源对齐（200）。

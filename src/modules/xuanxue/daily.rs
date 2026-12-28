@@ -1,131 +1,92 @@
-//! 逐日玄学要素（对齐 `app/xuanxue/calendar.py::daily`）：
-//! 干支三柱、纳音、建除、旬空、农历、节气、五行旺相休囚死。
+//! 逐日玄学要素（对齐 `app/xuanxue/calendar.py::daily`）。
+//!
+//! 历法、干支、纳音、旬空、建除、节气均使用 `tyme4rs`（Q-003），不再维护手写年表/节气表。
 use chrono::{Datelike, NaiveDate};
 use serde_json::{json, Map, Value};
+use tyme4rs::tyme::culture::Duty;
+use tyme4rs::tyme::solar::{SolarDay, SolarTerm, SolarTime};
+use tyme4rs::tyme::{Culture, Tyme};
 
-use super::calendar::{
-    day_ganzhi, day_nayin, day_xunkong, gan_wx, jianchu, nayin_wx, wx_state, zhi_wx, zhi_yy, GAN,
-    ZHI,
-};
-use super::jieqi_data::{JIEQI, JIEQI_NAMES};
-use super::lunar::{day_in_chinese, month_in_chinese, solar_to_lunar, year_in_chinese};
+use super::calendar::{gan_wx, jianchu, nayin_wx, wx_state, zhi_wx, zhi_yy};
+use super::lunar::{month_in_chinese, year_in_chinese};
 
-fn stamp(d: NaiveDate) -> i64 {
-    d.format("%Y%m%d0000").to_string().parse().unwrap_or(0)
+fn solar_day(d: NaiveDate) -> Option<SolarDay> {
+    SolarDay::new(d.year() as isize, d.month() as usize, d.day() as usize).ok()
 }
 
-type JieqiPair = (Option<(&'static str, i64)>, Option<(&'static str, i64)>);
+/// 当日 00:00:00 的 SolarTime（对应源 `Solar.fromYmd(y, m, d)`）。
+fn solar_time(d: NaiveDate) -> Option<SolarTime> {
+    SolarTime::new(
+        d.year() as isize,
+        d.month() as usize,
+        d.day() as usize,
+        0,
+        0,
+        0,
+    )
+    .ok()
+}
 
-/// 二十四节气中「上一节气」与「下一节气」。
-pub fn prev_next_jieqi(d: NaiveDate) -> JieqiPair {
-    let t = stamp(d);
-    let mut prev: Option<(&'static str, i64)> = None;
-    let mut next: Option<(&'static str, i64)> = None;
-    for y in (d.year() - 1)..=(d.year() + 1) {
-        if !(1900..=2100).contains(&y) {
-            continue;
-        }
-        let idx = (y - 1900) as usize;
-        for (i, v) in JIEQI[idx].iter().enumerate() {
-            if *v == 0 {
-                continue;
-            }
-            if *v <= t {
-                if prev.map(|(_, pv)| *v > pv).unwrap_or(true) {
-                    prev = Some((JIEQI_NAMES[i], *v));
-                }
-            } else if next.map(|(_, nv)| *v < nv).unwrap_or(true) {
-                next = Some((JIEQI_NAMES[i], *v));
-            }
+/// 上一节气 / 下一节气名称（与 lunar_python `getPrevJieQi()` / `getNextJieQi()` 同口径：
+/// 与当日 00:00:00 比较，上一节气含当前时刻，下一节气严格晚于当前时刻）。
+pub fn prev_next_jieqi(d: NaiveDate) -> (Option<String>, Option<String>) {
+    let Some(st) = solar_time(d) else {
+        return (None, None);
+    };
+    let prev: SolarTerm = st.get_term();
+    let next: SolarTerm = prev.next(1);
+    (Some(prev.get_name()), Some(next.get_name()))
+}
+
+fn exact_term_date(term: &SolarTerm) -> NaiveDate {
+    let st = term.get_julian_day().get_solar_time();
+    NaiveDate::from_ymd_opt(
+        st.get_year() as i32,
+        st.get_month() as u32,
+        st.get_day() as u32,
+    )
+    .unwrap_or_else(|| NaiveDate::from_ymd_opt(1900, 1, 1).unwrap())
+}
+
+/// 源 `Lunar.getZhiXing()` 使用的「日期口径」月支（0=子…11=亥）：
+/// 交节当天（按节气**精确时刻所在日期**）即算新月，与八字月柱（精确到时刻）不同。
+fn month_branch_by_date(d: NaiveDate, sd: &SolarDay) -> usize {
+    let mut term: SolarTerm = sd.get_term_day().get_solar_term();
+    // tyme4rs 的 `SolarTerm::get_solar_day()` 为日中午粗略值，节气在午夜附近时会差 1 天；
+    // 这里用精确儒略日换算出的公历日做局部修正（最多 ±1 天）。
+    if exact_term_date(&term) > d {
+        term = term.next(-1);
+    }
+    for _ in 0..2 {
+        let nt = term.next(1);
+        if exact_term_date(&nt) <= d {
+            term = nt;
+        } else {
+            break;
         }
     }
-    (prev, next)
+    (term.get_index().div_ceil(2)) % 12
 }
 
-/// 月支序号（子=0…亥=11），由最近一个「节」决定。
-fn month_zhi_index(d: NaiveDate) -> usize {
-    month_zhi_by(d, stamp(d))
-}
-
-/// 建除/农历口径：节气按**日期**比较（同日即换月，忽略时刻），与 lunar_python 的
-/// `Lunar.getMonthZhi()` 一致；八字的月柱则用精确时刻（见 `year_month_index`）。
-fn month_zhi_index_date(d: NaiveDate) -> usize {
-    let ymd = d.format("%Y%m%d").to_string().parse::<i64>().unwrap_or(0) * 10000 + 2359;
-    month_zhi_by(d, ymd)
-}
-
-fn month_zhi_by(d: NaiveDate, t: i64) -> usize {
-    let mut best: Option<(i64, usize)> = None;
-    for y in (d.year() - 1)..=d.year() {
-        if !(1900..=2100).contains(&y) {
-            continue;
-        }
-        let idx = (y - 1900) as usize;
-        for term in (0..24).step_by(2) {
-            let v = JIEQI[idx][term];
-            if v == 0 || v > t {
-                continue;
-            }
-            if best.map(|(bv, _)| v > bv).unwrap_or(true) {
-                best = Some((v, term));
-            }
-        }
-    }
-    let term = best.map(|(_, i)| i).unwrap_or(0);
-    // 小寒(0)→丑, 立春(2)→寅, … 大雪(22)→子
-    (term / 2 + 1) % 12
-}
-
-/// 年柱、月柱干支索引（0~59）。
-pub fn year_month_index(d: NaiveDate) -> (usize, usize) {
-    let t = stamp(d);
-    let lichun = if (1900..=2100).contains(&d.year()) {
-        JIEQI[(d.year() - 1900) as usize][2]
-    } else {
-        0
-    };
-    let eff_year = if lichun != 0 && t >= lichun {
-        d.year()
-    } else {
-        d.year() - 1
-    };
-    let year_idx = (eff_year - 4).rem_euclid(60) as usize;
-    let mz = month_zhi_index(d);
-    let order = (mz + 10) % 12; // 寅=0…丑=11
-    let year_gan = year_idx % 10;
-    let yin_gan = (year_gan * 2 + 2) % 10;
-    let month_gan = (yin_gan + order) % 10;
-    let month_idx = (0..60)
-        .find(|i| i % 10 == month_gan && i % 12 == mz)
-        .unwrap_or(0);
-    (year_idx, month_idx)
-}
-
-const JIANCHU_NAMES: [&str; 12] = [
-    "建", "除", "满", "平", "定", "执", "破", "危", "成", "收", "开", "闭",
-];
-
-/// 建除十二神（日支相对月支）。
-pub fn zhi_xing(d: NaiveDate) -> &'static str {
-    let day_branch = super::calendar::jiazi_index(d) % 12;
-    let month_branch = month_zhi_index_date(d);
-    JIANCHU_NAMES[(day_branch + 12 - month_branch) % 12]
-}
-
-/// 完整逐日玄学要素；超出农历数据范围返回 None。
+/// 完整逐日玄学要素；非法日期返回 None。
 pub fn daily(d: NaiveDate) -> Option<Value> {
-    let lunar = solar_to_lunar(d)?;
-    let day_idx = super::calendar::jiazi_index(d);
-    let (year_idx, month_idx) = year_month_index(d);
-    let day_gz = day_ganzhi(d);
-    let yg = GAN[year_idx % 10];
-    let yz = ZHI[year_idx % 12];
-    let mg = GAN[month_idx % 10];
-    let mz = ZHI[month_idx % 12];
-    let dg = GAN[day_idx % 10];
-    let dz = ZHI[day_idx % 12];
-    let month_zhi = ZHI[month_zhi_index(d)];
-    let month_ling_wx = zhi_wx(month_zhi).unwrap_or("土");
+    let sd = solar_day(d)?;
+    let st = solar_time(d)?;
+
+    // 干支三柱 + 纳音：按 00:00:00 精确到时刻的八字（与源 `Solar.fromYmd().getLunar().getEightChar()` 一致）
+    let ec = st.get_sixty_cycle_hour().get_eight_char();
+    let y_cycle = ec.get_year();
+    let m_cycle = ec.get_month();
+    let d_cycle = ec.get_day();
+
+    let yg = y_cycle.get_heaven_stem().get_name();
+    let yz = y_cycle.get_earth_branch().get_name();
+    let mg = m_cycle.get_heaven_stem().get_name();
+    let mz = m_cycle.get_earth_branch().get_name();
+    let dg = d_cycle.get_heaven_stem().get_name();
+    let dz = d_cycle.get_earth_branch().get_name();
+
+    let month_ling_wx = zhi_wx(&mz).unwrap_or("土");
     let state = wx_state(month_ling_wx);
     let attack: Vec<&str> = state
         .iter()
@@ -137,10 +98,34 @@ pub fn daily(d: NaiveDate) -> Option<Value> {
         .filter(|(_, s)| *s == "死" || *s == "囚")
         .map(|(w, _)| *w)
         .collect();
-    let jc = zhi_xing(d);
-    let (grade, cap, note) = jianchu(jc).unwrap_or(("平", 0.8, ""));
-    let nayin = day_nayin(d);
+
+    // 建除十二神：对齐源 `Lunar.getZhiXing()`——它用的 `__monthZhiIndex` 按**日期**比较节气
+    // （交节当天即算新月，`__computeMonth` 中 `symd <= ymd < end.toYmd()`），
+    // 与八字月柱（精确时刻）不同。
+    let date_month_branch = month_branch_by_date(d, &sd);
+    let duty_index = (d_cycle.get_earth_branch().get_index() as isize - date_month_branch as isize)
+        .rem_euclid(12);
+    let jc = Duty::from_index(duty_index).get_name();
+    let (grade, cap, note) = jianchu(&jc).unwrap_or(("平", 0.8, ""));
+
+    // 纳音与旬空（tyme4rs SixtyCycle：Sound / 旬空 = 额外两个地支）
+    let nayin = d_cycle.get_sound().get_name();
+    let xunkong: String = d_cycle
+        .get_extra_earth_branches()
+        .iter()
+        .map(|b| b.get_name())
+        .collect();
+
+    // 农历日期（tyme4rs LunarDay / LunarMonth）
+    let lunar_day = sd.get_lunar_day();
+    let lunar_month = lunar_day.get_lunar_month();
+    let lunar_year_num = lunar_month.get_year() as i32;
+    let lunar_month_num = lunar_month.get_month() as u32;
+    let lunar_leap = lunar_month.is_leap();
+    let lunar_day_name = lunar_day.get_name();
+
     let (prev, next) = prev_next_jieqi(d);
+
     let state_map: Map<String, Value> = state
         .iter()
         .map(|(w, s)| (w.to_string(), Value::from(*s)))
@@ -149,12 +134,12 @@ pub fn daily(d: NaiveDate) -> Option<Value> {
         "ymd": d.format("%Y%m%d").to_string(),
         "year_ganzhi": format!("{yg}{yz}"),
         "month_ganzhi": format!("{mg}{mz}"),
-        "day_ganzhi": day_gz,
-        "year_wx": gan_wx(yg).unwrap_or(""),
-        "month_wx": gan_wx(mg).unwrap_or(""),
-        "day_wx": gan_wx(dg).unwrap_or(""),
-        "day_zhi_wx": zhi_wx(dz).unwrap_or(""),
-        "day_yinyang": zhi_yy(dz).unwrap_or(""),
+        "day_ganzhi": format!("{dg}{dz}"),
+        "year_wx": gan_wx(&yg).unwrap_or(""),
+        "month_wx": gan_wx(&mg).unwrap_or(""),
+        "day_wx": gan_wx(&dg).unwrap_or(""),
+        "day_zhi_wx": zhi_wx(&dz).unwrap_or(""),
+        "day_yinyang": zhi_yy(&dz).unwrap_or(""),
         "month_ling_wx": month_ling_wx,
         "wx_state": state_map,
         "attack_wx": attack,
@@ -164,13 +149,13 @@ pub fn daily(d: NaiveDate) -> Option<Value> {
         "jianchu_cap": cap,
         "jianchu_note": note,
         "day_nayin": nayin,
-        "day_nayin_wx": nayin_wx(nayin).unwrap_or(""),
-        "xunkong": day_xunkong(d),
-        "lunar_year": year_in_chinese(lunar.year),
-        "lunar_month": month_in_chinese(lunar.month, lunar.is_leap),
-        "lunar_day": day_in_chinese(lunar.day),
-        "prev_jieqi": prev.map(|(n, _)| n).unwrap_or(""),
-        "next_jieqi": next.map(|(n, _)| n).unwrap_or(""),
+        "day_nayin_wx": nayin_wx(&nayin).unwrap_or(""),
+        "xunkong": xunkong,
+        "lunar_year": year_in_chinese(lunar_year_num),
+        "lunar_month": month_in_chinese(lunar_month_num, lunar_leap),
+        "lunar_day": lunar_day_name,
+        "prev_jieqi": prev.unwrap_or_default(),
+        "next_jieqi": next.unwrap_or_default(),
     }))
 }
 
@@ -206,11 +191,20 @@ mod tests {
     #[test]
     fn jieqi_neighbors() {
         let (prev, next) = prev_next_jieqi(d(2026, 12, 24));
-        assert_eq!(prev.map(|x| x.0), Some("冬至"));
-        assert_eq!(next.map(|x| x.0), Some("小寒"));
+        assert_eq!(prev.as_deref(), Some("冬至"));
+        assert_eq!(next.as_deref(), Some("小寒"));
         let (prev, next) = prev_next_jieqi(d(2025, 2, 2));
-        assert_eq!(prev.map(|x| x.0), Some("大寒"));
-        assert_eq!(next.map(|x| x.0), Some("立春"));
+        assert_eq!(prev.as_deref(), Some("大寒"));
+        assert_eq!(next.as_deref(), Some("立春"));
+        // 2026-03-20 是春分当天（春分 22:45:59），00:00 时上一节气仍是惊蛰、下一节气为春分
+        // （与 lunar_python Solar.fromYmd(2026,3,20).getLunar() 的 getPrevJieQi/getNextJieQi 一致）
+        let (prev, next) = prev_next_jieqi(d(2026, 3, 20));
+        assert_eq!(prev.as_deref(), Some("惊蛰"));
+        assert_eq!(next.as_deref(), Some("春分"));
+        // 2026-09-24：秋分在 2026-09-23 08:05，故上一节气为秋分、下一节气为寒露
+        let (prev, next) = prev_next_jieqi(d(2026, 9, 24));
+        assert_eq!(prev.as_deref(), Some("秋分"));
+        assert_eq!(next.as_deref(), Some("寒露"));
     }
 
     #[test]
@@ -226,6 +220,29 @@ mod tests {
             .as_array()
             .map(|a| !a.is_empty())
             .unwrap_or(false));
-        assert!(daily(d(1899, 12, 31)).is_none());
+    }
+
+    #[test]
+    fn wide_range_matches_oracle() {
+        // 原手写年表只支持 1900~2100；tyme4rs 支持更宽范围，与 lunar_python 1.4.8 实测一致
+        let v = daily(d(1800, 1, 1)).unwrap();
+        assert_eq!(v["year_ganzhi"], "己未");
+        assert_eq!(v["month_ganzhi"], "丙子");
+        assert_eq!(v["day_ganzhi"], "庚寅");
+        assert_eq!(v["lunar_year"], "一七九九");
+        assert_eq!(v["lunar_month"], "腊");
+        assert_eq!(v["lunar_day"], "初七");
+        let v = daily(d(1899, 12, 31)).unwrap();
+        assert_eq!(v["day_ganzhi"], "癸酉");
+        assert_eq!(v["jianchu"], "收");
+        assert_eq!(v["prev_jieqi"], "冬至");
+        assert_eq!(v["next_jieqi"], "小寒");
+        let v = daily(d(2101, 1, 1)).unwrap();
+        assert_eq!(v["day_ganzhi"], "戊申");
+        assert_eq!(v["lunar_year"], "二一〇〇");
+        let v = daily(d(2200, 1, 1)).unwrap();
+        assert_eq!(v["day_ganzhi"], "丁亥");
+        assert_eq!(v["lunar_year"], "二一九九");
+        assert_eq!(v["lunar_day"], "十五");
     }
 }

@@ -133,3 +133,13 @@
 - **`POST /api/admin/backfill/daily-run?light_only=true` 完整轻量步骤**：提交后轮询 `/daily-task/{tid}` 至完成，
   Python 与 Rust 均返回 `{status:"done",result:[],error:null}`（Python 19.0s / Rust 11.1s；忽略 started/finished）；
   `light_only=bad` 两边 422。`light_only=false` 的完整日更耗时 20+ 分钟未对拍。
+
+
+## 多数据库与逻辑备份（2026-12-28，Q-001 / Q-008）
+- 数据库层切换为 `sqlx::AnyPool`（SQLite / MySQL 8 / PostgreSQL 17），`/api/data/status` 的 `db_size` 按方言返回 `{dialect,source,bytes[,file]}`，失败返回 `{dialect,source:"unavailable",bytes:null,error}`。
+- 备份：
+  - SQLite：`VACUUM INTO` 快照（失败回退复制 `.db/-wal/-shm`），`backup_type="snapshot"`。
+  - MySQL / PostgreSQL：逻辑导出到 zip（`data.sql` + `schema.sql` + `manifest.json`，格式 `logical-dump-v1`），`backup_type="logical"`；MySQL 头部 `SET NAMES utf8mb4;`，PostgreSQL 尾部输出全部自增序列 `setval` 重置语句。
+  - 状态/开始响应补充 `dialect` 与 `backup_type` 字段，与源一致；`bytes` 大小、取消、60 分钟过期、下载清理语义保持一致。
+- 真实容器验证（MySQL 8 @13306 / PostgreSQL 17 @15432）：自动建表 49 张、`schema_version=2`；备份 zip 生成与下载；解压后 `schema.sql` + `data.sql` 恢复到新库成功（49 表、管理员与 smoke 数据完整）；108 个 GET 仅 3 个预期外部源 503；diary/watchlist/portfolio/users 写流程两库响应一致。
+- 迁移：启动自动执行 `apply_table_schema → migrate_legacy → apply_index_schema → ensure_indexes → meta.schema_version`，设计见 `migration/DB_MIGRATION.md`。

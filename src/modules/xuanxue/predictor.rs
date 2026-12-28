@@ -9,7 +9,7 @@ use axum::{Json, Router};
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::db::{self, DbVal, RowMap};
 use crate::error::{AppError, AppResult};
@@ -38,7 +38,7 @@ fn py_round(x: f64, digits: i32) -> f64 {
 
 /// `end` 之前最近 `n` 个有日 K 的交易日，降序；`exclusive` 时不含 `end`。
 async fn kline_dates_before(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     end: &str,
     n: i64,
     exclusive: bool,
@@ -65,7 +65,7 @@ struct KLineDay {
 
 /// 批量取若干交易日全市场日 K，保持 SQL 行序（Python dict 插入序）。
 async fn day_kline(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     dates: &[String],
 ) -> AppResult<HashMap<String, Vec<(String, KLineDay)>>> {
     let mut out: HashMap<String, Vec<(String, KLineDay)>> = HashMap::new();
@@ -104,7 +104,7 @@ async fn day_kline(
     Ok(out)
 }
 
-async fn names_map(pool: &SqlitePool) -> HashMap<String, String> {
+async fn names_map(pool: &AnyPool) -> HashMap<String, String> {
     store::get_stock_list(pool)
         .await
         .unwrap_or_default()
@@ -120,7 +120,7 @@ async fn names_map(pool: &SqlitePool) -> HashMap<String, String> {
 
 /// 一次批量取各股截至 `end` 的日 K，算 60 日高点位置% + MA20 斜率%；K 线 <21 根返回空。
 async fn tech_metrics(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     codes: &[String],
     end: &str,
 ) -> AppResult<HashMap<String, (f64, f64, f64)>> {

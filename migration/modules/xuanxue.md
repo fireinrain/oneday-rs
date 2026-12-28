@@ -12,14 +12,27 @@
 ## 日历基础常量（`src/modules/xuanxue/calendar.rs`，本轮的下一步）
 - 五行生克（SHENG/KE/WX）、天干五行、地支五行/阴阳、建除十二神（吉凶/仓位上限/建议）、
   纳音五行表（含源中的空值项 `泉水`）、旺相休囚死（`wx_state(月支五行)`）。
-- 已实现（经 lunar_python oracle 对拍）：日柱六十甲子（2000-01-01=戊午基准）、旬空、日纳音（60 项纳音表）。
-- 已实现节气与三柱：`jieqi_data.rs`（1900~2100 年 24 节气，由 lunar_python 生成）、`daily.rs`
-  （年柱按立春精确时刻、月柱按节、建除按 lunar_python 的日期级月支口径、月令旺相休囚死、上/下节气、农历中文），
-  已暴露 `GET /api/xuanxue/calendar?date=`。
-- 已实现 Solar→Lunar：`lunar_year_data.rs`（1900~2100 年，由 lunar_python 生成的每年新年公历日、闰月、各月天数）+ `lunar.rs`
-  （转换、年/月/日中文、闰月「闰X」）。与 oracle 对拍通过，并验证 2025 闰六月。
-- 尚未实现：Solar→Lunar 转换、年柱/月柱（依赖节气）、农历中文、逐日 `daily()` 组装
-  （需移植 lunar-python 的历法数据表与算法，Q-003）。
+- **Q-003 已完成：历法计算改用 `tyme4rs 1.5.3`（MIT，6tail/tyme4rs）**，删除手写的 `jieqi_data.rs`（1900~2100 年 24 节气表）
+  与 `lunar_year_data.rs`（1900~2100 年农历年表）以及 `calendar.rs` 中重复的日柱/旬空/纳音表。
+  - `src/modules/xuanxue/lunar.rs`：`SolarDay::new` → `get_lunar_day()` / `get_lunar_month()` 提供农历年月日/闰月，
+    `LunarDay::get_name()` 提供农历日中文；保留与源 `Lunar.getYearInChinese()`/`LunarUtil.MONTH` 一致的
+    年中文（二〇二六）与月中文（正/二/…/冬/腊，闰月加「闰」）格式化（tyme 月名为「正月/十一月/十二月」，需映射）。
+  - `src/modules/xuanxue/daily.rs`：
+    - 干支三柱/纳音：`SolarTime::from_ymd_hms(y,m,d,0,0,0).get_sixty_cycle_hour().get_eight_char()`（精确到 00:00:00，
+      与源 `Solar.fromYmd().getLunar().getEightChar()` 的立春/交节精确时刻口径一致）；
+    - 建除十二神：按源 `Lunar.getZhiXing()` 的**日期口径**月支（交节当天即换月）计算，tyme4rs 的 `SolarTerm` 精确儒略日用于修正
+      午夜附近节气的粗略日期；
+    - 旬空：`SixtyCycle::get_extra_earth_branches()`；纳音：`SixtyCycle::get_sound().get_name()`；
+    - 节气：`SolarTime::get_term()`（精确时刻）及其 `next(1)`，分别对应源 `Lunar.getPrevJieQi()` / `getNextJieQi()`；
+    - 农历中文：`lunar_month.get_year()` / `get_month()` / `is_leap()` / `lunar_day.get_name()`。
+  - 范围：tyme4rs 支持远超原 1900~2100 的年份（与源 lunar_python 一致，1800/1899/2101/2200 均已对拍）。
+  - 依赖：`Cargo.toml` 新增 `tyme4rs = "1.5.3"`（仅依赖 `lazy_static`、`regex`）。
+  - **全量对拍**（Python vendored `lunar_python 1.4.8` `app.xuanxue.calendar.daily` vs Rust `daily()` 全字段）：
+    ```text
+    range 1900-01-01..2100-12-31 step=1: checked=73414 diffs=0 missing=0
+    range 1800-01-01..2200-12-31 step=7: checked=20924 diffs=0 missing=0
+    ```
+    涵盖干支三柱、纳音、建除、旬空、农历年/月/日中文、上一/下一节气、五行旺相休囚死、宜攻/宜避等全部字段。
 
 ### oracle 值（lunar_python 1.4.8）
 | 日期 | 日柱 | 旬空 | 日纳音 |
@@ -66,12 +79,12 @@ strong_wx=[火,木], jianchu=除, cap=0.9, holiday_soon=false, holiday_days=0, d
 1. `wx_ratio`（土 0.062 vs 0.063）与 `attack_pct`（0.237 vs 0.238）舍入差异：统一改为 `common::py_round`（Python 银行家舍入），
    并修复 `xuanxue/mod.rs` 中 `vol_ratio`/`chg5` 的 `(x*100).round()/100` 写法。
 2. `calendar/month` 的 `zt_count`：Q-012 用户确认「同步修复两端」后，Python 与 Rust 均改为真实涨停家数累加；对拍 `month=202612` 0 差异（20261201=65、20261202=85、20261203=88、20261204=37、20261205=0，合计 720，14 个非零日）。
-3. 非法 `month`（`2026-12`）：源实现未捕获 `ValueError` → 500；已按行为 oracle 对齐为同样的 500「服务器内部错误」（见 NEEDS_CONFIRMATION Q-011）。
+3. 非法 `month`（`2026-12`）：Q-011 已两端高质量修复（Python 与 Rust 同步校验）：必填、`^\d{6}$`、年份 1800~2200、月份 01~12；格式不符 422 `month: String should match pattern '^\d{6}$'`，非法年月 422 `month: Input should be a valid month`，缺失 422 `month: Field required`；按月天数安全遍历避免 9999-12 溢出。
 
 ## 差异 / 待确认
-- 农历引擎已以 vendored lunar_python 1.4.8 为 oracle 纯 Rust 重写，逐日全字段比对 0 差异（Q-003 已闭环）。
+- 农历引擎已改用成熟库 **tyme4rs 1.5.3**（Q-003 闭环）；与原 vendored lunar_python 1.4.8 在 1900~2100 逐日 73414 天 + 1800~2200 抽样 20924 天全字段 0 差异。
 - JSON 对象键序由 serde_json（BTreeMap）决定，与 Python dict 插入序不同（无对象语义影响）。
-- `calendar/month?month=2026-12`：已按源对齐为 500（Q-011）；`zt_count` 已两端同步修复为真实家数（Q-012 闭环）；`/api/docs` 与 `/api/openapi.json` 已实现（Q-013 闭环）。
+- `calendar/month?month=2026-12`：已两端修复为 422 标准校验文案（Q-011 闭环）；`zt_count` 已两端同步修复为真实家数（Q-012 闭环）；`/api/docs` 与 `/api/openapi.json` 已实现（Q-013 闭环）。
 - 校验文案：`date`/`month`/`wx`/`days` 等非法入参已按 FastAPI/Pydantic 文案对齐（validation 场景 47 步 0 差异）；`/api/xuanxue/predict?date=abc`、`settle?date=abc` 已复刻源 500 文案。
 - 舍入：全模块使用 Python 银行家舍入（`common::py_round`）。
 - HTTP 场景对拍：47 个校验场景 + 全部 GET 对拍 0 差异。

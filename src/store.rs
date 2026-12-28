@@ -3,7 +3,7 @@
 //! 各业务模块可复用这里的函数，也可按需写 SQL；所有返回行均为
 //! `serde_json::Map`，字段名/类型与 Python dict 语义对齐。
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::db::{self, DbVal, RowMap};
 use crate::error::AppResult;
@@ -18,7 +18,7 @@ pub fn pool_table(pool: &str) -> &'static str {
     }
 }
 
-pub async fn pool_exists(pool: &SqlitePool, kind: &str, date_: &str) -> AppResult<bool> {
+pub async fn pool_exists(pool: &AnyPool, kind: &str, date_: &str) -> AppResult<bool> {
     let table = pool_table(kind);
     let n = db::count(
         pool,
@@ -30,7 +30,7 @@ pub async fn pool_exists(pool: &SqlitePool, kind: &str, date_: &str) -> AppResul
 }
 
 pub async fn get_pool(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     kind: &str,
     start: &str,
     end: &str,
@@ -44,7 +44,7 @@ pub async fn get_pool(
     .await
 }
 
-pub async fn get_pool_dates(pool: &SqlitePool, kind: &str) -> AppResult<Vec<String>> {
+pub async fn get_pool_dates(pool: &AnyPool, kind: &str) -> AppResult<Vec<String>> {
     let table = pool_table(kind);
     let rows = db::fetch_all(
         pool,
@@ -59,7 +59,7 @@ pub async fn get_pool_dates(pool: &SqlitePool, kind: &str) -> AppResult<Vec<Stri
 }
 
 pub async fn get_kline(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     code: &str,
     start: &str,
     end: &str,
@@ -72,7 +72,7 @@ pub async fn get_kline(
     .await
 }
 
-pub async fn get_kline_last_date(pool: &SqlitePool, code: &str) -> AppResult<Option<String>> {
+pub async fn get_kline_last_date(pool: &AnyPool, code: &str) -> AppResult<Option<String>> {
     db::fetch_scalar_str(
         pool,
         "SELECT date FROM daily_kline WHERE code = ? ORDER BY date DESC LIMIT 1",
@@ -82,7 +82,7 @@ pub async fn get_kline_last_date(pool: &SqlitePool, code: &str) -> AppResult<Opt
 }
 
 pub async fn get_kline_last_before(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     code: &str,
     end: &str,
 ) -> AppResult<Option<String>> {
@@ -94,7 +94,7 @@ pub async fn get_kline_last_before(
     .await
 }
 
-pub async fn delete_kline_year(pool: &SqlitePool, year: i32) -> AppResult<u64> {
+pub async fn delete_kline_year(pool: &AnyPool, year: i32) -> AppResult<u64> {
     let y = year.to_string();
     let n = db::execute(
         pool,
@@ -109,7 +109,7 @@ pub async fn delete_kline_year(pool: &SqlitePool, year: i32) -> AppResult<u64> {
     Ok(n)
 }
 
-pub async fn get_kline_dates(pool: &SqlitePool, limit: Option<i64>) -> AppResult<Vec<String>> {
+pub async fn get_kline_dates(pool: &AnyPool, limit: Option<i64>) -> AppResult<Vec<String>> {
     match limit {
         None => {
             let rows = db::fetch_all(
@@ -141,7 +141,7 @@ pub async fn get_kline_dates(pool: &SqlitePool, limit: Option<i64>) -> AppResult
 }
 
 pub async fn save_market_amount(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     d: &str,
     sh: Option<f64>,
     sz: Option<f64>,
@@ -159,7 +159,7 @@ pub async fn save_market_amount(
 }
 
 pub async fn get_market_amount(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     start: &str,
     end: &str,
 ) -> AppResult<std::collections::BTreeMap<String, RowMap>> {
@@ -179,7 +179,7 @@ pub async fn get_market_amount(
 }
 
 /// 全部历史“有数据”交易日（升序，来自 limit_up_pool）
-pub async fn trading_dates(pool: &SqlitePool) -> AppResult<Vec<String>> {
+pub async fn trading_dates(pool: &AnyPool) -> AppResult<Vec<String>> {
     let rows = db::fetch_all(
         pool,
         "SELECT DISTINCT date FROM limit_up_pool ORDER BY date",
@@ -192,7 +192,7 @@ pub async fn trading_dates(pool: &SqlitePool) -> AppResult<Vec<String>> {
         .collect())
 }
 
-pub async fn is_trading_day(pool: &SqlitePool, date_: &str) -> AppResult<Option<bool>> {
+pub async fn is_trading_day(pool: &AnyPool, date_: &str) -> AppResult<Option<bool>> {
     let v = db::fetch_scalar_i64(
         pool,
         "SELECT is_open FROM trade_calendar WHERE cal_date = ?",
@@ -203,7 +203,7 @@ pub async fn is_trading_day(pool: &SqlitePool, date_: &str) -> AppResult<Option<
 }
 
 pub async fn trading_days_between(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     start: &str,
     end: &str,
 ) -> AppResult<Vec<String>> {
@@ -226,7 +226,7 @@ pub async fn trading_days_between(
         .collect())
 }
 
-pub async fn prev_trading_day(pool: &SqlitePool, date_: &str) -> AppResult<Option<String>> {
+pub async fn prev_trading_day(pool: &AnyPool, date_: &str) -> AppResult<Option<String>> {
     if date_.is_empty() {
         return Ok(None);
     }
@@ -238,7 +238,7 @@ pub async fn prev_trading_day(pool: &SqlitePool, date_: &str) -> AppResult<Optio
     .await
 }
 
-pub async fn recent_trading_days(pool: &SqlitePool, end: &str, n: i64) -> AppResult<Vec<String>> {
+pub async fn recent_trading_days(pool: &AnyPool, end: &str, n: i64) -> AppResult<Vec<String>> {
     if end.is_empty() || n <= 0 {
         return Ok(vec![]);
     }
@@ -258,7 +258,7 @@ pub async fn recent_trading_days(pool: &SqlitePool, end: &str, n: i64) -> AppRes
         .collect())
 }
 
-pub async fn get_calendar_year(pool: &SqlitePool, year: i32) -> AppResult<Vec<String>> {
+pub async fn get_calendar_year(pool: &AnyPool, year: i32) -> AppResult<Vec<String>> {
     let rows = db::fetch_all(
         pool,
         "SELECT cal_date FROM trade_calendar WHERE cal_date LIKE ? AND is_open = 1 ORDER BY cal_date",
@@ -275,7 +275,7 @@ pub async fn get_calendar_year(pool: &SqlitePool, year: i32) -> AppResult<Vec<St
         .collect())
 }
 
-pub async fn calendar_year_exists(pool: &SqlitePool, year: i32) -> AppResult<bool> {
+pub async fn calendar_year_exists(pool: &AnyPool, year: i32) -> AppResult<bool> {
     let n = db::count(
         pool,
         "SELECT COUNT(*) FROM trade_calendar WHERE cal_date LIKE ?",
@@ -286,7 +286,7 @@ pub async fn calendar_year_exists(pool: &SqlitePool, year: i32) -> AppResult<boo
 }
 
 pub async fn save_trade_calendar(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     dates: &[String],
     is_open: i64,
 ) -> AppResult<usize> {
@@ -316,7 +316,13 @@ pub async fn save_trade_calendar(
         if cur.get(d).copied() == Some(is_open) {
             continue;
         }
-        sqlx::query("INSERT INTO trade_calendar (cal_date, is_open) VALUES (?, ?) ON CONFLICT(cal_date) DO UPDATE SET is_open = excluded.is_open")
+        let sql = db::dialect_sql(&db::upsert_sql_for(
+            db::dialect(),
+            "trade_calendar",
+            &["cal_date", "is_open"],
+            &["cal_date"],
+        ));
+        sqlx::query(&sql)
             .bind(d)
             .bind(is_open)
             .execute(&mut *tx)
@@ -328,11 +334,7 @@ pub async fn save_trade_calendar(
 }
 
 /// 未来 days 个自然日内最近的节假日连续休市天数
-pub async fn holiday_length_within(
-    pool: &SqlitePool,
-    days: i64,
-    from_date: &str,
-) -> AppResult<i64> {
+pub async fn holiday_length_within(pool: &AnyPool, days: i64, from_date: &str) -> AppResult<i64> {
     let Some(start) = time::parse_ymd(from_date) else {
         return Ok(0);
     };
@@ -372,7 +374,7 @@ pub async fn holiday_length_within(
     Ok(0)
 }
 
-pub async fn next_open_days(pool: &SqlitePool, date_: &str, n: i64) -> AppResult<Vec<String>> {
+pub async fn next_open_days(pool: &AnyPool, date_: &str, n: i64) -> AppResult<Vec<String>> {
     if date_.is_empty() || n <= 0 {
         return Ok(vec![]);
     }
@@ -400,16 +402,16 @@ pub async fn next_open_days(pool: &SqlitePool, date_: &str, n: i64) -> AppResult
 use chrono::Datelike;
 
 // ---------------------------------------------------------------- meta
-pub async fn get_meta(pool: &SqlitePool, k: &str) -> AppResult<Option<String>> {
+pub async fn get_meta(pool: &AnyPool, k: &str) -> AppResult<Option<String>> {
     db::get_meta(pool, k).await
 }
-pub async fn set_meta(pool: &SqlitePool, k: &str, v: &str) -> AppResult<()> {
+pub async fn set_meta(pool: &AnyPool, k: &str, v: &str) -> AppResult<()> {
     db::set_meta(pool, k, v).await
 }
 
 // ---------------------------------------------------------------- 涨跌停池保存
 pub async fn save_pool(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     table: &str,
     rows: &[RowMap],
     keys: &[&str],
@@ -418,7 +420,7 @@ pub async fn save_pool(
 }
 
 // ---------------------------------------------------------------- 快照
-pub async fn snapshot_exists(pool: &SqlitePool, d: &str) -> AppResult<bool> {
+pub async fn snapshot_exists(pool: &AnyPool, d: &str) -> AppResult<bool> {
     Ok(db::count(
         pool,
         "SELECT COUNT(*) FROM market_snapshot WHERE date = ?",
@@ -428,7 +430,7 @@ pub async fn snapshot_exists(pool: &SqlitePool, d: &str) -> AppResult<bool> {
         > 0)
 }
 
-pub async fn get_snapshot(pool: &SqlitePool, d: &str) -> AppResult<Vec<RowMap>> {
+pub async fn get_snapshot(pool: &AnyPool, d: &str) -> AppResult<Vec<RowMap>> {
     db::fetch_all(
         pool,
         "SELECT * FROM market_snapshot WHERE date = ? ORDER BY code",
@@ -437,7 +439,7 @@ pub async fn get_snapshot(pool: &SqlitePool, d: &str) -> AppResult<Vec<RowMap>> 
     .await
 }
 
-pub async fn get_snapshot_dates(pool: &SqlitePool) -> AppResult<Vec<String>> {
+pub async fn get_snapshot_dates(pool: &AnyPool) -> AppResult<Vec<String>> {
     let rows = db::fetch_all(
         pool,
         "SELECT DISTINCT date FROM market_snapshot ORDER BY date",
@@ -451,7 +453,7 @@ pub async fn get_snapshot_dates(pool: &SqlitePool) -> AppResult<Vec<String>> {
 }
 
 pub async fn latest_snapshot_by_codes(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     codes: &[String],
 ) -> AppResult<std::collections::HashMap<String, RowMap>> {
     if codes.is_empty() {
@@ -477,7 +479,7 @@ pub async fn latest_snapshot_by_codes(
 }
 
 // ---------------------------------------------------------------- 快照保存
-pub async fn save_snapshot(pool: &SqlitePool, d: &str, rows: &[RowMap]) -> AppResult<usize> {
+pub async fn save_snapshot(pool: &AnyPool, d: &str, rows: &[RowMap]) -> AppResult<usize> {
     let mut mapped = Vec::with_capacity(rows.len());
     for r in rows {
         let mut m = RowMap::new();
@@ -502,7 +504,7 @@ pub async fn save_snapshot(pool: &SqlitePool, d: &str, rows: &[RowMap]) -> AppRe
 }
 
 /// 最近 N 日 kline 的收盘价序列（升序）
-pub async fn recent_closes(pool: &SqlitePool, code: &str, n: i64) -> AppResult<Vec<f64>> {
+pub async fn recent_closes(pool: &AnyPool, code: &str, n: i64) -> AppResult<Vec<f64>> {
     let rows = db::fetch_all(
         pool,
         "SELECT close FROM daily_kline WHERE code = ? ORDER BY date DESC LIMIT ?",
@@ -518,11 +520,7 @@ pub async fn recent_closes(pool: &SqlitePool, code: &str, n: i64) -> AppResult<V
 }
 
 /// 与 `store.kline_recent_ma` 对齐：返回 `{ma5, ma10, ...}`
-pub async fn kline_recent_ma(
-    pool: &SqlitePool,
-    code: &str,
-    periods: &[usize],
-) -> AppResult<RowMap> {
+pub async fn kline_recent_ma(pool: &AnyPool, code: &str, periods: &[usize]) -> AppResult<RowMap> {
     let max_n = periods.iter().copied().max().unwrap_or(0) as i64;
     let closes = recent_closes(pool, code, max_n).await?;
     let mut out = RowMap::new();
@@ -539,7 +537,7 @@ pub async fn kline_recent_ma(
 }
 
 /// 涨跌幅：days 个交易日前收盘 → 最新收盘
-pub async fn kline_recent_pct(pool: &SqlitePool, code: &str, days: &[usize]) -> AppResult<RowMap> {
+pub async fn kline_recent_pct(pool: &AnyPool, code: &str, days: &[usize]) -> AppResult<RowMap> {
     let max_n = days.iter().copied().max().unwrap_or(0) as i64 + 1;
     let closes = recent_closes(pool, code, max_n).await?;
     let mut out = RowMap::new();
@@ -569,7 +567,7 @@ pub async fn kline_recent_pct(pool: &SqlitePool, code: &str, days: &[usize]) -> 
 /// （数据源差异见 NEEDS_CONFIRMATION Q-002）。写入 `daily_kline`，按 (code,date) 幂等。
 pub async fn ensure_kline_tx(
     http: &reqwest::Client,
-    pool: &SqlitePool,
+    pool: &AnyPool,
     code: &str,
     start: chrono::NaiveDate,
     end: chrono::NaiveDate,
@@ -634,6 +632,6 @@ pub async fn ensure_kline_tx(
 }
 
 /// 股票池全量（对齐 `store.get_stock_list`：`SELECT * FROM stock_list`）。
-pub async fn get_stock_list(pool: &SqlitePool) -> AppResult<Vec<RowMap>> {
+pub async fn get_stock_list(pool: &AnyPool) -> AppResult<Vec<RowMap>> {
     db::fetch_all(pool, "SELECT * FROM stock_list", &[]).await
 }

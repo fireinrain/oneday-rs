@@ -7,12 +7,12 @@
   "GET /api/xuanxue/calendar": {
     "status": "VERIFIED",
     "test": "冒烟 2026-09-24 全字段；非法/缺日期 422；oracle HTTP 对拍 0 差异",
-    "note": "与 lunar_python oracle 对拍 8 组干支/建除"
+    "note": "历法改用 tyme4rs 1.5.3（Q-003）；与 lunar_python 1.4.8 1900~2100 逐日 73414 天 + 1800~2200 抽样 20924 天全字段 0 差异"
   },
   "GET /api/xuanxue/calendar/month": {
     "status": "VERIFIED",
-    "test": "冒烟 2026-12 → 31 天，2026-12-24 与 oracle 完全一致；非法 month 422；oracle HTTP 对拍：合法 month=202612 0 差异；非法 month=2026-12 源返回 500，Rust 返回 422（Q-011）；Week/涨停家数 zt_count 已与源同步修复为真实计数（Q-012 闭环）：month=202612 对拍 0 差异（20261201=65、20261202=85、20261203=88、20261204=37、20261205=0，合计 720，14 个非零日）",
-    "note": ""
+    "test": "冒烟 2026-12 → 31 天；合法 month=202612 与 oracle 0 差异；Q-011 两端同步校验：缺失/格式不符/非法年月均 422 且文案一致（abc、2026-12、202613、999912），202601 正常 200；zt_count 真实计数（Q-012）month=202612 对拍 0 差异（20261201=65、20261202=85、20261203=88、20261204=37、20261205=0，合计 720，14 个非零日）",
+    "note": "Q-011 已两端修复为 422（年份 1800~2200、月份 01~12）；MySQL/PG/SQLite 实测一致"
   },
   "GET /api/xuanxue/stock/{date}": {
     "status": "VERIFIED",

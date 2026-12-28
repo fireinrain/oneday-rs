@@ -194,20 +194,22 @@ async fn overlap(state: &AppState, start: &str, end: &str) -> AppResult<Vec<Valu
     let rows = db::fetch_all(
         &state.db,
         &format!(
-            "SELECT a.strategy AS s1, b.strategy AS s2, COUNT(*) AS both \
+            "SELECT a.strategy AS s1, b.strategy AS s2, COUNT(*) AS {both} \
              FROM strategy_pick_perf a JOIN strategy_pick_perf b \
              ON a.signal_date=b.signal_date AND a.code=b.code AND a.strategy<b.strategy{w} \
-             GROUP BY a.strategy, b.strategy ORDER BY both DESC"
+             GROUP BY a.strategy, b.strategy ORDER BY {both} DESC",
+            both = crate::db::ident("both"),
         ),
         &binds,
     )
     .await?;
 
     let (where_, s_binds) = summary_where(start, end, true);
+    let pair = crate::db::concat_sql(&["signal_date", "':'", "code"]);
     let singles = db::fetch_all(
         &state.db,
         &format!(
-            "SELECT strategy, COUNT(DISTINCT signal_date || ':' || code) AS n \
+            "SELECT strategy, COUNT(DISTINCT {pair}) AS n \
              FROM strategy_pick_perf{where_} GROUP BY strategy"
         ),
         &s_binds,
@@ -276,12 +278,13 @@ pub(super) async fn summary(
     let only_tradeable = !include_avoid;
 
     let (where_, binds) = summary_where(&q.start, &q.end, only_tradeable);
+    let pair = crate::db::concat_sql(&["signal_date", "':'", "code"]);
     let rows = db::fetch_all(
         &state.db,
         &format!(
             "SELECT strategy, COUNT(*) AS total_rows, {}\
              COUNT(DISTINCT signal_date) AS days, \
-             COUNT(DISTINCT signal_date || ':' || code) AS unique_pairs \
+             COUNT(DISTINCT {pair}) AS unique_pairs \
              FROM strategy_pick_perf{where_} GROUP BY strategy ORDER BY strategy",
             combo_select()
         ),

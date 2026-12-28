@@ -567,12 +567,14 @@ pub async fn run_daily(state: &AppState, force: bool) -> AppResult<Value> {
         tracing::warn!("daily: 按年汇总重算失败：{e}");
         failed.push("按年汇总重算".into());
     }
-    match sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .fetch_all(&state.db)
-        .await
-    {
-        Ok(_) => tracing::info!("daily: WAL checkpoint 完成"),
-        Err(e) => tracing::warn!("daily: WAL checkpoint 失败：{e}"),
+    if crate::db::dialect() == crate::db::Dialect::Sqlite {
+        match sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_all(&state.db)
+            .await
+        {
+            Ok(_) => tracing::info!("daily: WAL checkpoint 完成"),
+            Err(e) => tracing::warn!("daily: WAL checkpoint 失败：{e}"),
+        }
     }
     let _ = crate::modules::data_admin::health::log_health(state).await;
 

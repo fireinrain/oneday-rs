@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Map, Value};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::db::{self, DbVal, RowMap};
 use crate::error::AppResult;
@@ -15,7 +15,7 @@ use super::factors::py_json_dumps;
 
 /// 批量取多只票日线：`{code: {date: row}}`（400 一批，规避 SQLite 999 变量上限）。
 pub async fn get_klines_many(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     codes: &[String],
     start: &str,
     end: &str,
@@ -57,7 +57,7 @@ pub async fn get_klines_many(
 
 /// 批量取多只票日线（有序列表）：`{code: [按日期升序的 row, ...]}`。
 pub async fn get_kline_series_many(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     codes: &[String],
     start: &str,
     end: &str,
@@ -103,7 +103,7 @@ pub async fn get_kline_series_many(
 
 /// 按代码批量取名称（900 一批，与 `store.stock_name_map` 一致，空名称不入表）。
 pub async fn stock_name_map(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     codes: &[String],
 ) -> AppResult<HashMap<String, String>> {
     let mut todo: Vec<&str> = codes
@@ -290,7 +290,7 @@ pub async fn ensure_code_klines(
 }
 
 /// `store.upsert_pick_perf`：按 (signal_date, strategy, code) 主键 upsert。
-pub async fn upsert_pick_perf(pool: &SqlitePool, rows: &[RowMap]) -> AppResult<usize> {
+pub async fn upsert_pick_perf(pool: &AnyPool, rows: &[RowMap]) -> AppResult<usize> {
     if rows.is_empty() {
         return Ok(0);
     }
@@ -314,7 +314,7 @@ pub async fn upsert_pick_perf(pool: &SqlitePool, rows: &[RowMap]) -> AppResult<u
 }
 
 /// `store.upsert_pick_perf_snapshots`：按 (signal_date, strategy) 主键 upsert。
-pub async fn upsert_pick_perf_snapshots(pool: &SqlitePool, rows: &[RowMap]) -> AppResult<usize> {
+pub async fn upsert_pick_perf_snapshots(pool: &AnyPool, rows: &[RowMap]) -> AppResult<usize> {
     if rows.is_empty() {
         return Ok(0);
     }
@@ -339,7 +339,7 @@ pub async fn upsert_pick_perf_snapshots(pool: &SqlitePool, rows: &[RowMap]) -> A
 
 /// `store.get_pick_perf_snapshots`：某信号日各策略的跑批留痕 `{strategy: row}`。
 pub async fn get_pick_perf_snapshots(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     signal_date: &str,
 ) -> AppResult<HashMap<String, RowMap>> {
     let rows = db::fetch_all(
@@ -359,7 +359,7 @@ pub async fn get_pick_perf_snapshots(
 
 /// `store.list_pick_perf` 的简化版（用于 pick_perf 复用存量行）。
 pub async fn list_pick_perf_by_date(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     signal_date: &str,
     limit: i64,
 ) -> AppResult<Vec<RowMap>> {
@@ -374,7 +374,7 @@ pub async fn list_pick_perf_by_date(
 
 /// `store.pending_pick_perf_dates_before`：cutoff 之前仍 pending 且非 awaiting_date 的 signal_date。
 pub async fn pending_pick_perf_dates_before(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     cutoff: &str,
 ) -> AppResult<Vec<String>> {
     let rows = db::fetch_all(
@@ -397,7 +397,7 @@ pub async fn pending_pick_perf_dates_before(
 }
 
 /// `store.pending_pick_perf_reason_counts`：pending 按原因分组（外加 done 总量）。
-pub async fn pending_pick_perf_reason_counts(pool: &SqlitePool) -> AppResult<Map<String, Value>> {
+pub async fn pending_pick_perf_reason_counts(pool: &AnyPool) -> AppResult<Map<String, Value>> {
     let rows = db::fetch_all(
         pool,
         "SELECT status, COALESCE(pending_reason,'') AS reason, COUNT(*) AS n \
@@ -423,7 +423,7 @@ pub async fn pending_pick_perf_reason_counts(pool: &SqlitePool) -> AppResult<Map
 
 /// `store.save_backtest_run`：写入 backtest_runs 并返回自增 id。
 pub async fn save_backtest_run(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     strategy: &str,
     date_from: &str,
     date_to: &str,

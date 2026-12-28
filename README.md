@@ -1,15 +1,15 @@
 # 日盈一个点 · oneday-rs
 
 A 股复盘与选股回测系统，由原 Python FastAPI 项目（`fight-for-stock`）迁移至 **Rust + axum 0.8**。
-接口契约、权限模型、SQLite schema、Redis 缓存协议、后台调度任务与原实现保持兼容（原 Python 为行为 oracle）。
+接口契约、权限模型、多方言数据库 schema、Redis 缓存协议、后台调度任务与原实现保持兼容（原 Python 为行为 oracle）。
 
 ## 技术栈
 
-- **Web**：axum 0.8 + tower-http（request-id、trace、gzip、可选 CORS、timeout 300s、body limit 16MiB、catch-panic）
+- **Web**：axum 0.8 + tower-http（request-id、trace、gzip、可选 CORS、catch-panic；不额外设置 body 上限/请求超时，与原 FastAPI 一致）
 - **认证**：全站登录门禁（`/api/*` 除 `/api/health`、`/api/ready`、`/api/docs`、`/api/openapi.json`、`/api/auth/{login,logout,me}` 外均需登录），
   PBKDF2 密码哈希 + 7 天会话，登录失败限流（同 (IP,账号) 5 次 / 同 IP 20 次 / 15 分钟）
 - **异步运行时**：tokio
-- **数据库**：sqlx 0.8（SQLite，启动时幂等执行 `migrations/001_schema.sql`，兼容存量 `data/stock.db`）
+- **数据库**：sqlx 0.8 + `Any` 驱动，无缝支持 SQLite / MySQL / PostgreSQL（`STOCK_DATABASE_URL` 切换）；启动时按方言幂等建表、自动无痛补齐旧库列/清理废弃对象/补索引并记录 `schema_version`（见 `migration/DB_MIGRATION.md`）。SQLite 走文件快照备份，MySQL / PostgreSQL 走逻辑导出（`data.sql` + `schema.sql` + `manifest.json` zip）
 - **缓存**：Redis（`redis` crate，保留原 `api/cache.py` key/TTL/single-flight/前缀失效/降级协议；Redis 不可用时自动降级直查）
 - **HTTP 客户端**：reqwest（上游东财/腾讯/新浪/同花顺/财联社/CoinLore 等抓取）
 - **前端**：Vue 3 + Vite + TypeScript（`web/vite-app`，构建产物在编译期由 `build.rs` 打包进 Rust 二进制，由 `src/web.rs` 提供静态资源与 SPA fallback，运行时不再依赖磁盘 dist）
@@ -22,14 +22,14 @@ src/
   main.rs / lib.rs / app.rs     入口、路由组装、中间件、健康探针、SPA 托管
   web.rs                         内嵌前端静态资源服务（build.rs 打包 web/vite-app/dist）
   config.rs state.rs            配置与共享 AppState
-  db.rs store.rs                动态 SQLite 访问层与共享数据访问函数
+  db.rs store.rs                多方言数据库访问层（SQLite/MySQL/PostgreSQL）与共享数据访问函数
   cache.rs tasks.rs security.rs Redis 缓存、后台任务池、认证与权限
   extract.rs error.rs response.rs time.rs
   scheduler.rs                  后台调度器（日更 / 热榜 / 代理池 / 回补 / 可转债 / 国家队 / 竞价）
   modules/<module>/             按业务模块垂直切分（watch / fundflow / hot_rank / live / auction /
                                 strategy / data_admin / track / nationaltm / xuanxue / game /
                                 portfolio / diary / report + auth / users / review / system）
-migrations/001_schema.sql       SQLite schema（78 个对象，幂等）
+migrations/001_schema*.sql     三方言 schema（SQLite / MySQL / PostgreSQL，幂等）
 web/vite-app/                   前端源码（Vue 3 + Vite）
 migration/                      审计产物、API 兼容矩阵、模块迁移记录、待确认清单
 data/                           SQLite 数据库与缓存（运行时数据）
@@ -61,7 +61,7 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 | `FFS_CONFIG` | 配置文件路径 | `<base>/config.toml` |
 | `FFS_BIND` | 监听地址 | `127.0.0.1:8080` |
 | `STOCK_DATA_DIR` | 数据目录（SQLite 库、缓存、THS 会话） | `<base>/data` |
-| `STOCK_DATABASE_URL` | 数据库连接串（当前仅 SQLite） | `sqlite:///<data>/stock.db` |
+| `STOCK_DATABASE_URL` | 数据库连接串，支持 SQLite / MySQL / PostgreSQL（`mysql://user:pass@host:3306/db`、`postgresql://user:pass@host:5432/db`、`sqlite:///<path>`；兼容 `+driver` 写法） | `sqlite:///<data>/stock.db` |
 | `STOCK_REPORT_DIR` | 报告目录 | `<base>/stock-report` |
 | `WEB_DIST` | 前端构建产物目录 | `<base>/web/vite-app/dist` |
 | `REDIS_URL` | Redis 地址 | `redis://127.0.0.1:6379/0` |
@@ -81,9 +81,7 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 
 ## 健康检查与可观测性
 
-- `GET /api/health`：业务健康（与原实现一致，缓存 30s）
-- `GET /health/live`：存活探针
-- `GET /health/ready`：就绪探针（检查 SQLite `SELECT 1`，2s 超时；Redis 非强依赖）
+- `GET /api/health`：健康检查（与原实现一致；生产探针请使用该端点）
 - 请求/响应透传 `x-request-id`，`TraceLayer` 输出访问日志
 - 未捕获 panic 由 `CatchPanicLayer` 兜底返回 500 统一信封，不泄露内部细节
 
@@ -113,7 +111,7 @@ docker compose -f docker-compose-prod.yml up -d   # 生产：使用已发布镜�
 - 运行时镜像基于 `alpine:3.20`，内置 `redis-server`；`docker-entrypoint.sh` 默认（`EMBED_REDIS=1`）在容器内启动 Redis（`127.0.0.1:6379`，128MB LRU）。
   如需使用外部 Redis：设置 `EMBED_REDIS=0` 与 `REDIS_URL=redis://host:6379/0`。
 - 前端已内嵌进二进制，`WEB_DIST` 不再必需；容器内默认 `TZ=Asia/Shanghai`、`FFS_BIND=0.0.0.0:8000`、`STOCK_DATA_DIR=/app/data`；挂载 `./data` 持久化 SQLite 库、`./stock-report` 读取日报。
-- 多实例部署需注意调度器无分布式锁（与原实现一致，见 `migration/NEEDS_CONFIRMATION.md` Q-009）。
+- **仅支持单实例部署**：后台调度器无分布式锁（与原实现一致），请勿横向扩容多个同时运行调度任务的副本（Q-009 已确认关闭）。
 
 ## 版本发布（GitHub Actions）
 

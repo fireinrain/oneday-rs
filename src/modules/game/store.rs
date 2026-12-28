@@ -91,15 +91,19 @@ pub async fn count_sessions(state: &AppState) -> AppResult<i64> {
 pub async fn delete_session(state: &AppState, sid: i64) -> AppResult<u64> {
     let mut tx = state.db.begin().await?;
     for table in ["game_step", "game_trade", "game_bar"] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE session_id = ?"))
-            .bind(sid)
-            .execute(&mut *tx)
-            .await?;
-    }
-    let res = sqlx::query("DELETE FROM game_session WHERE id = ?")
+        sqlx::query(&crate::db::dialect_sql(&format!(
+            "DELETE FROM {table} WHERE session_id = ?"
+        )))
         .bind(sid)
         .execute(&mut *tx)
         .await?;
+    }
+    let res = sqlx::query(&crate::db::dialect_sql(
+        "DELETE FROM game_session WHERE id = ?",
+    ))
+    .bind(sid)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(res.rows_affected())
 }

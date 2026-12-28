@@ -357,15 +357,19 @@ pub async fn prune_call_auction_snapshot(state: &AppState, keep_days: i64) -> Ap
         .format("%Y%m%d")
         .to_string();
     let mut tx = state.db.begin().await?;
-    let res = sqlx::query("DELETE FROM call_auction_snapshot WHERE date < ?")
-        .bind(&cutoff)
-        .execute(&mut *tx)
-        .await?;
+    let res = sqlx::query(&crate::db::dialect_sql(
+        "DELETE FROM call_auction_snapshot WHERE date < ?",
+    ))
+    .bind(&cutoff)
+    .execute(&mut *tx)
+    .await?;
     let deleted = res.rows_affected();
-    sqlx::query("DELETE FROM call_auction_daily_stat WHERE date < ?")
-        .bind(&cutoff)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(&crate::db::dialect_sql(
+        "DELETE FROM call_auction_daily_stat WHERE date < ?",
+    ))
+    .bind(&cutoff)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(deleted)
 }

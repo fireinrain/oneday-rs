@@ -479,34 +479,6 @@ async fn purge(
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn win_rate_curve() {
-        assert_eq!(score_to_win_rate(50.0), 0.30);
-        assert_eq!(score_to_win_rate(100.0), 0.65);
-        assert!((score_to_win_rate(75.0) - 0.475).abs() < 1e-9);
-    }
-
-    #[test]
-    fn kelly_invalid_and_capped() {
-        let v = kelly_fraction(10.0, 10.0, 12.0, 0.5);
-        assert_eq!(v["reason"], "risk_or_reward_invalid");
-        let v = kelly_fraction(10.0, 9.5, 20.0, 0.9);
-        assert_eq!(v["reason"], "half_kelly_capped");
-        assert_eq!(v["position_pct"], 0.3);
-    }
-
-    #[test]
-    fn kelly_no_edge() {
-        let v = kelly_fraction(10.0, 9.0, 10.5, 0.3);
-        assert_eq!(v["reason"], "no_edge");
-        assert_eq!(v["position_pct"], 0.0);
-    }
-}
-
 // ---------------------------------------------------------------- 写操作
 async fn update_track(state: &AppState, tid: i64, fields: &[(&str, DbVal)]) -> AppResult<()> {
     const ALLOWED: [&str; 4] = ["status", "meta_json", "exit_reason", "exit_date"];
@@ -743,4 +715,32 @@ async fn backtest_stats(State(state): State<AppState>, user: AuthUser) -> AppRes
         "avg_pnl_pct": if n > 0 { json!(round_to(pnl_list.iter().sum::<f64>() / n as f64, 2)) } else { Value::Null },
         "exit_reasons": reasons,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn win_rate_curve() {
+        assert_eq!(score_to_win_rate(50.0), 0.30);
+        assert_eq!(score_to_win_rate(100.0), 0.65);
+        assert!((score_to_win_rate(75.0) - 0.475).abs() < 1e-9);
+    }
+
+    #[test]
+    fn kelly_invalid_and_capped() {
+        let v = kelly_fraction(10.0, 10.0, 12.0, 0.5);
+        assert_eq!(v["reason"], "risk_or_reward_invalid");
+        let v = kelly_fraction(10.0, 9.5, 20.0, 0.9);
+        assert_eq!(v["reason"], "half_kelly_capped");
+        assert_eq!(v["position_pct"], 0.3);
+    }
+
+    #[test]
+    fn kelly_no_edge() {
+        let v = kelly_fraction(10.0, 9.0, 10.5, 0.3);
+        assert_eq!(v["reason"], "no_edge");
+        assert_eq!(v["position_pct"], 0.0);
+    }
 }

@@ -11,7 +11,7 @@ axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "compression-gzip", "fs", "trace", "request-id", "timeout", "catch-panic", "limit"] }
-sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "any", "sqlite", "mysql", "postgres"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "json", "socks", "charset", "cookies"] }
@@ -35,6 +35,7 @@ futures = "0.3"
 bytes = "1"
 http = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+tyme4rs = "1.5.3"
 
 [profile.release]
 opt-level = 3

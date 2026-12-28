@@ -55,7 +55,7 @@ pub async fn save_diary(state: &AppState, row: &RowMap) -> AppResult<i64> {
             if k == "date" {
                 continue;
             }
-            sets.push(format!("\"{}\" = ?", k.replace('"', "\"\"")));
+            sets.push(format!("{} = ?", db::ident(k)));
             binds.push(DbVal::from_json(v));
         }
         if !sets.is_empty() {
@@ -73,7 +73,7 @@ pub async fn save_diary(state: &AppState, row: &RowMap) -> AppResult<i64> {
         let mut cols: Vec<String> = Vec::new();
         let mut binds: Vec<DbVal> = Vec::new();
         for (k, v) in &data {
-            cols.push(format!("\"{}\"", k.replace('"', "\"\"")));
+            cols.push(db::ident(k));
             binds.push(DbVal::from_json(v));
         }
         let ph = vec!["?"; cols.len()].join(",");

@@ -1,11 +1,9 @@
-//! 应用装配：中间件、路由注册、运维探针、SPA 静态托管。
-use std::time::Duration;
-
-use axum::extract::{DefaultBodyLimit, Request, State};
+//! 应用装配：中间件、路由注册、SPA 静态托管。
+use axum::extract::{Request, State};
 use axum::http::{header::HeaderName, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::json;
 use tower::ServiceBuilder;
@@ -13,16 +11,10 @@ use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
-use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::modules;
 use crate::state::AppState;
-
-/// 请求体上限：原 FastAPI 无显式上限；这里取 16MiB 防止滥用，远高于业务最大导入体。
-const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
-/// 单请求超时：覆盖抓取/同步类最长路径，避免连接永久占用。
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// 无需登录的 API 路径（对齐源 `app/main.py::_PUBLIC_API_PATHS`）。
 const PUBLIC_API_PATHS: [&str; 7] = [
@@ -40,6 +32,10 @@ const PUBLIC_API_PATHS: [&str; 7] = [
 /// 未匹配到任何路由的 `/api/*` 由兜底 404 处理（不经过本门禁，与 FastAPI 一致）。
 async fn require_login(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
+    // 全网热度列表/代理由 iframe 直接加载，子资源请求不携带 Authorization（对齐源 `main.py`）
+    if path == "/api/hot-rank/heat-list" || path.starts_with("/api/hot-rank/heat-proxy/") {
+        return next.run(req).await;
+    }
     if path.starts_with("/api/") && !PUBLIC_API_PATHS.contains(&path) {
         let auth = req
             .headers()
@@ -103,11 +99,6 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/{*rest}", any(modules::system::api_not_found))
         .with_state(state.clone());
 
-    let ops = Router::new()
-        .route("/health/live", get(live))
-        .route("/health/ready", get(ready))
-        .with_state(state);
-
     let request_id_header = HeaderName::from_static("x-request-id");
     let middleware = ServiceBuilder::new()
         .layer(SetRequestIdLayer::new(
@@ -117,11 +108,6 @@ pub fn build_app(state: AppState) -> Router {
         .layer(PropagateRequestIdLayer::new(request_id_header))
         .layer(TraceLayer::new_for_http())
         .layer(CompressionLayer::new())
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            REQUEST_TIMEOUT,
-        ))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(CatchPanicLayer::custom(|_| {
             tracing::error!("请求处理发生 panic，已兜底为 500");
             (
@@ -132,7 +118,6 @@ pub fn build_app(state: AppState) -> Router {
         }));
 
     let app = Router::new()
-        .merge(ops)
         .merge(api)
         // 前端已编译进二进制（build.rs 打包 web/vite-app/dist），不再依赖磁盘目录
         .fallback(crate::web::static_handler)
@@ -147,33 +132,6 @@ pub fn build_app(state: AppState) -> Router {
                 .allow_methods(Any)
                 .allow_headers(Any),
         )
-    }
-}
-
-async fn live() -> impl IntoResponse {
-    Json(json!({"status": "ok"}))
-}
-
-async fn ready(State(state): State<AppState>) -> Response {
-    let db_ok = tokio::time::timeout(
-        Duration::from_secs(2),
-        sqlx::query_scalar::<_, i64>("SELECT 1").fetch_one(&state.db),
-    )
-    .await
-    .map(|r| r.is_ok())
-    .unwrap_or(false);
-    if db_ok {
-        (
-            StatusCode::OK,
-            Json(json!({"status": "ok", "checks": {"database": "ok"}})),
-        )
-            .into_response()
-    } else {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"status": "error", "checks": {"database": "error"}})),
-        )
-            .into_response()
     }
 }
 

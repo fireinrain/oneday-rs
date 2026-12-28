@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::cache::AppCache;
 use crate::config::Config;
@@ -13,7 +13,7 @@ use crate::tasks::TaskManager;
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
-    pub db: SqlitePool,
+    pub db: AnyPool,
     pub cache: AppCache,
     pub tasks: TaskManager,
     pub http: reqwest::Client,

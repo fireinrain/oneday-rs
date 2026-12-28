@@ -28,7 +28,7 @@ pub fn paginated(items: Vec<Value>, total: usize, page: usize, page_size: usize)
     }))
 }
 
-/// `/api/health/live` 等运维接口返回的简单 JSON（非业务信封）
+/// `/api/health` 等简单 JSON 响应辅助（保留历史注释）
 pub fn json_value(data: Value) -> Json<Value> {
     Json(data)
 }

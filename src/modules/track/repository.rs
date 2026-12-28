@@ -189,15 +189,17 @@ pub async fn purge_track_dead(state: &AppState, days: i64, dry_run: bool) -> App
         0
     } else {
         let mut tx = state.db.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(&crate::db::dialect_sql(&format!(
             "DELETE FROM track_daily WHERE track_id IN \
              (SELECT id FROM track_pool WHERE {cond_all})"
-        ))
+        )))
         .execute(&mut *tx)
         .await?;
-        sqlx::query(&format!("DELETE FROM track_pool WHERE {cond_all}"))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(&crate::db::dialect_sql(&format!(
+            "DELETE FROM track_pool WHERE {cond_all}"
+        )))
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         total
     };

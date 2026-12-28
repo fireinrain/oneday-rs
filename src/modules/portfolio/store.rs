@@ -99,22 +99,30 @@ pub async fn update_portfolio(
 
 pub async fn delete_portfolio(state: &AppState, pid: i64) -> AppResult<u64> {
     let mut tx = state.db.begin().await?;
-    sqlx::query("DELETE FROM portfolio_position WHERE portfolio_id = ?")
-        .bind(pid)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM portfolio_trade WHERE portfolio_id = ?")
-        .bind(pid)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM portfolio_nav WHERE portfolio_id = ?")
-        .bind(pid)
-        .execute(&mut *tx)
-        .await?;
-    let res = sqlx::query("DELETE FROM portfolio WHERE id = ?")
-        .bind(pid)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(&crate::db::dialect_sql(
+        "DELETE FROM portfolio_position WHERE portfolio_id = ?",
+    ))
+    .bind(pid)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(&crate::db::dialect_sql(
+        "DELETE FROM portfolio_trade WHERE portfolio_id = ?",
+    ))
+    .bind(pid)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(&crate::db::dialect_sql(
+        "DELETE FROM portfolio_nav WHERE portfolio_id = ?",
+    ))
+    .bind(pid)
+    .execute(&mut *tx)
+    .await?;
+    let res = sqlx::query(&crate::db::dialect_sql(
+        "DELETE FROM portfolio WHERE id = ?",
+    ))
+    .bind(pid)
+    .execute(&mut *tx)
+    .await?;
     let n = res.rows_affected();
     tx.commit().await?;
     Ok(n)

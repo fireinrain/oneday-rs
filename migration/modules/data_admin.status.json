@@ -7,12 +7,12 @@
   "GET /api/data/status": {
     "status": "VERIFIED",
     "test": "冒烟 pool_dates 469 / kline_dates / kline_count / kline_codes / db_size；oracle HTTP 对拍：全字段 0 差异（db_size.bytes 依赖各自 DB 文件+WAL 当前大小，结构一致）",
-    "note": ""
+    "note": "三方言 db_size：sqlite {dialect,source,bytes,file} / mysql information_schema / postgresql pg_database_size，失败 unavailable"
   },
   "POST /api/data/backup": {
     "status": "VERIFIED",
-    "test": "oracle 场景对拍（小库 fixture，Python TestClient vs Rust axum）0 差异：start 返回 task_id/status=running；轮询 status=done/progress=100/finished=true/error=null；已完成任务 cancel 返回 {ok:true,finished:true,status:\"done\"}；下载 200（zip 内容二进制，忽略字节）；下载后再查 404「task not found」（产物已清理）。raw_size 两边一致 536576，zip_size 因压缩器/时间戳不同（14813 vs 15362）已忽略",
-    "note": "备份接口 requires super_admin；大库(1.8GB)早前冒烟也已通过"
+    "test": "oracle 场景对拍（小库 fixture，Python TestClient vs Rust axum）0 差异：start 返回 task_id/status=running；轮询 status=done/progress=100/finished=true/error=null；已完成任务 cancel 返回 {ok:true,finished:true,status:\"done\"}；下载 200（zip 内容二进制，忽略字节）；下载后再查 404「task not found」（产物已清理）。raw_size 两边一致 536576，zip_size 因压缩器/时间戳不同（14813 vs 15362）已忽略；MySQL 8 / PostgreSQL 17 容器实测 backup_type=logical、done/100、zip 可解压并恢复新库成功",
+    "note": "requires super_admin；SQLite snapshot（VACUUM INTO），MySQL/PostgreSQL logical（data.sql+schema.sql+manifest.json zip）；三方言实测通过"
   },
   "GET /api/data/backup/{task_id}": {
     "status": "VERIFIED",
@@ -27,7 +27,7 @@
   "GET /api/data/backup/{task_id}/download": {
     "status": "VERIFIED",
     "test": "编译/单元；完整下载未冒烟（1.8GB）；oracle HTTP 对拍 0 差异",
-    "note": "流式响应，结束后删除产物"
+    "note": "流式响应，结束后删除产物；MySQL/PG 逻辑备份 zip 下载与恢复实测通过"
   },
   "POST /api/data/today": {
     "status": "VERIFIED",

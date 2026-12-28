@@ -2,6 +2,7 @@
 //!
 //! 抓取任务、日更控制与按年回补依赖尚未迁移的 `fetcher/backfill`，后续补充。
 pub mod backfill;
+pub mod backup;
 pub mod fetcher;
 pub mod health;
 
@@ -19,7 +20,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use crate::db::DbVal;
+use crate::db::{self, DbVal, Dialect};
 use crate::error::{AppError, AppResult};
 use crate::extract::ApiJson;
 use crate::response::success;
@@ -125,30 +126,7 @@ async fn status(State(state): State<AppState>) -> AppResult<Json<Value>> {
         .await
         .unwrap_or_default();
     let (kline_count, kline_codes) = kline_counts(&state).await?;
-    // 对齐源 `db.database_size()`：SQLite 读库文件 + -wal + -shm，返回结构化对象
-    let db_path = state.config.db_path.clone();
-    let (db_bytes, db_file) = if db_path.as_os_str().is_empty() {
-        (0u64, "内存库".to_string())
-    } else {
-        let mut total = 0u64;
-        for suffix in ["", "-wal", "-shm"] {
-            let p = format!("{}{}", db_path.display(), suffix);
-            if let Ok(m) = std::fs::metadata(&p) {
-                total += m.len();
-            }
-        }
-        let file = db_path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        (total, file)
-    };
-    let db_size = json!({
-        "dialect": "sqlite",
-        "source": "exact",
-        "bytes": db_bytes,
-        "file": db_file,
-    });
+    let db_size = database_size(&state).await;
     Ok(success(json!({
         "pool_dates": pool_dates,
         "kline_dates": kline_dates,
@@ -156,6 +134,83 @@ async fn status(State(state): State<AppState>) -> AppResult<Json<Value>> {
         "kline_codes": kline_codes,
         "db_size": db_size,
     })))
+}
+
+/// SQLite URL 的 database 部分（对齐 SQLAlchemy `make_url(url).database`）。
+fn sqlite_url_database(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("sqlite:") {
+        return None;
+    }
+    let rest = &url["sqlite:".len()..];
+    let rest = rest.split('?').next().unwrap_or(rest);
+    let path = if let Some(r) = rest.strip_prefix("///") {
+        r
+    } else if let Some(r) = rest.strip_prefix("//") {
+        r
+    } else {
+        rest
+    };
+    if path.is_empty() {
+        None
+    } else {
+        Some(path.to_string())
+    }
+}
+
+async fn database_size(state: &AppState) -> Value {
+    let d = db::dialect();
+    match d {
+        Dialect::Sqlite => {
+            let db_name = sqlite_url_database(&state.config.database_url).unwrap_or_default();
+            let (bytes, file) = if db_name.is_empty() || db_name == ":memory:" {
+                (0u64, "内存库".to_string())
+            } else {
+                let path = db::sqlite_path_from_url(&state.config.database_url, &state.config)
+                    .unwrap_or_else(|_| state.config.db_path.clone());
+                let mut total = 0u64;
+                for suffix in ["", "-wal", "-shm"] {
+                    let p = format!("{}{}", path.display(), suffix);
+                    if let Ok(m) = std::fs::metadata(&p) {
+                        total += m.len();
+                    }
+                }
+                let file = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                (total, file)
+            };
+            json!({
+                "dialect": "sqlite",
+                "source": "exact",
+                "bytes": bytes,
+                "file": file,
+            })
+        }
+        Dialect::MySql | Dialect::Postgres => {
+            let dialect = db::dialect_name(d);
+            let sql = if d == Dialect::MySql {
+                "SELECT COALESCE(SUM(data_length + index_length), 0) \
+                 FROM information_schema.TABLES WHERE table_schema = DATABASE()"
+            } else {
+                "SELECT pg_database_size(current_database())"
+            };
+            match db::fetch_scalar_i64(&state.db, sql, &[]).await {
+                Ok(bytes) => json!({
+                    "dialect": dialect,
+                    "source": "exact",
+                    "bytes": bytes,
+                }),
+                Err(e) => json!({
+                    "dialect": dialect,
+                    "source": "unavailable",
+                    "bytes": Value::Null,
+                    "error": e.message().chars().take(120).collect::<String>(),
+                }),
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 备份任务
@@ -176,6 +231,8 @@ struct BackupState {
     raw_size: Option<u64>,
     stamp: Option<String>,
     tmpdir: Option<String>,
+    dialect: String,
+    backup_type: String,
 }
 
 fn backup_cell() -> &'static Mutex<Option<BackupState>> {
@@ -230,11 +287,33 @@ async fn backup_start(State(state): State<AppState>, user: AuthUser) -> AppResul
     if !user.0.is_super_admin() {
         return Err(AppError::forbidden("权限不足"));
     }
-    let src = state.config.db_path.clone();
-    if !src.exists() {
-        return Err(AppError::not_found("数据库文件不存在"));
-    }
-    let task_id = {
+    let d = db::dialect();
+    let dialect = db::dialect_name(d).to_string();
+    let src: Option<PathBuf> = if d == Dialect::Sqlite {
+        let Some(db_name) = sqlite_url_database(&state.config.database_url) else {
+            return Err(AppError::Http(
+                400,
+                "当前数据库不是 SQLite，无法导出文件备份".into(),
+            ));
+        };
+        let path = if db_name == ":memory:" {
+            PathBuf::from(":memory:")
+        } else {
+            db::sqlite_path_from_url(&state.config.database_url, &state.config)?
+        };
+        if !path.exists() {
+            return Err(AppError::not_found("数据库文件不存在"));
+        }
+        Some(path)
+    } else {
+        None
+    };
+    let backup_type = if d == Dialect::Sqlite {
+        "snapshot"
+    } else {
+        "logical"
+    };
+    let old = {
         let mut g = backup_cell().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = g.as_ref() {
             if !st.finished {
@@ -245,54 +324,106 @@ async fn backup_start(State(state): State<AppState>, user: AuthUser) -> AppResul
             }
         }
         let task_id = format!("b{}", crate::time::now_cn().format("%Y%m%d%H%M%S"));
-        *g = Some(BackupState {
+        g.replace(BackupState {
             task_id: task_id.clone(),
             status: "running".into(),
+            dialect: dialect.clone(),
+            backup_type: backup_type.to_string(),
             created: Some(crate::time::now_cn().naive_local()),
             ..Default::default()
-        });
-        task_id
+        })
     };
+    // 上一轮已结束任务的产物在新任务开始前清理（对齐源 `_clear_backup_state(old)`）。
+    if let Some(old) = old {
+        if let Some(dir) = old.tmpdir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    let task_id = read_backup().map(|s| s.task_id).unwrap_or_default();
     let db = state.db.clone();
     let tid = task_id.clone();
-    tokio::spawn(async move { backup_worker(db, src, tid).await });
-    Ok(success(json!({"task_id": task_id, "status": "running"})))
+    tokio::spawn(async move { backup_worker(db, d, src, tid).await });
+    Ok(success(json!({
+        "task_id": task_id,
+        "status": "running",
+        "dialect": dialect,
+        "backup_type": backup_type,
+    })))
 }
 
-async fn backup_worker(db: sqlx::SqlitePool, src: PathBuf, task_id: String) {
+async fn backup_worker(db: sqlx::AnyPool, dialect: Dialect, src: Option<PathBuf>, task_id: String) {
     let dir = Path::new(BACKUP_DIR).join(&task_id);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         update_backup(|st| {
             st.finished = true;
             st.status = "failed".into();
+            st.progress = 0;
             st.error = Some(format!("{e}").chars().take(200).collect());
         });
         return;
     }
     update_backup(|st| st.tmpdir = Some(dir.to_string_lossy().to_string()));
-    let snapshot = dir.join("stock.db");
 
-    // 快照：VACUUM INTO 生成一致性副本（等价 sqlite backup API）；失败则连 -wal/-shm 一起拷。
-    let sql = format!(
-        "VACUUM INTO '{}'",
-        snapshot.to_string_lossy().replace('\'', "''")
-    );
-    let vacuum_ok = sqlx::query(&sql).execute(&db).await.is_ok();
-    if !vacuum_ok {
-        for suffix in ["", "-wal", "-shm"] {
-            let p = PathBuf::from(format!("{}{suffix}", src.to_string_lossy()));
-            if p.exists() {
-                let _ = std::fs::copy(&p, dir.join(p.file_name().unwrap_or_default()));
+    if dialect == Dialect::Sqlite {
+        let Some(src) = src else {
+            fail_backup(&dir, "缺少 SQLite 数据库文件路径");
+            return;
+        };
+        let snapshot = dir.join("stock.db");
+        // 快照：VACUUM INTO 生成一致性副本（等价 sqlite backup API）；失败则连 -wal/-shm 一起拷。
+        let sql = format!(
+            "VACUUM INTO '{}'",
+            snapshot.to_string_lossy().replace('\'', "''")
+        );
+        let vacuum_ok = sqlx::query(&sql).execute(&db).await.is_ok();
+        if !vacuum_ok {
+            for suffix in ["", "-wal", "-shm"] {
+                let p = PathBuf::from(format!("{}{suffix}", src.to_string_lossy()));
+                if p.exists() {
+                    let _ = std::fs::copy(&p, dir.join(p.file_name().unwrap_or_default()));
+                }
+            }
+        }
+    } else {
+        let dump_res = backup::logical_dump(
+            &db,
+            &dir,
+            dialect,
+            |done, total| {
+                if !is_cancelled() {
+                    let p = 10 + ((done as f64) / ((total + 1) as f64) * 20.0) as i64;
+                    update_backup(|st| st.progress = p);
+                }
+            },
+            is_cancelled,
+        )
+        .await;
+        match dump_res {
+            Ok(_) => {}
+            Err(backup::DumpError::Cancelled) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                update_backup(|st| {
+                    st.finished = true;
+                    st.status = "failed".into();
+                    st.error = Some("已取消".into());
+                    st.progress = 0;
+                });
+                return;
+            }
+            Err(backup::DumpError::Failed(e)) => {
+                fail_backup(&dir, &e);
+                return;
             }
         }
     }
     if is_cancelled() {
-        // 与源一致：取消后立刻删掉快照产物，不在 /tmp 留 1.8GB 垃圾
+        // 与源一致：取消后立刻删掉产物，不在 /tmp 留大文件
         let _ = std::fs::remove_dir_all(&dir);
         update_backup(|st| {
             st.finished = true;
             st.status = "failed".into();
             st.error = Some("已取消".into());
+            st.progress = 0;
         });
         return;
     }
@@ -387,13 +518,19 @@ async fn backup_worker(db: sqlx::SqlitePool, src: PathBuf, task_id: String) {
             });
         }
         Err(e) => {
-            update_backup(|st| {
-                st.finished = true;
-                st.status = "failed".into();
-                st.error = Some(format!("{e}").chars().take(200).collect());
-            });
+            fail_backup(&dir, &format!("{e}"));
         }
     }
+}
+
+fn fail_backup(dir: &Path, err: &str) {
+    let _ = std::fs::remove_dir_all(dir);
+    update_backup(|st| {
+        st.finished = true;
+        st.status = "failed".into();
+        st.progress = 0;
+        st.error = Some(err.chars().take(200).collect());
+    });
 }
 
 fn public_state(st: &BackupState) -> Value {
@@ -407,6 +544,8 @@ fn public_state(st: &BackupState) -> Value {
         "zip_size": st.zip_size,
         "raw_size": st.raw_size,
         "stamp": st.stamp,
+        "dialect": if st.dialect.is_empty() { "sqlite" } else { st.dialect.as_str() },
+        "backup_type": if st.backup_type.is_empty() { "snapshot" } else { st.backup_type.as_str() },
     })
 }
 
@@ -528,21 +667,6 @@ async fn backup_download(
     );
     headers.insert(header::CONTENT_DISPOSITION, disp);
     Ok(resp)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backup_dir_constant_matches_source() {
-        assert_eq!(BACKUP_DIR, "/tmp/ffs-db-backup");
-    }
-
-    #[test]
-    fn keep_minutes_constant() {
-        assert_eq!(BACKUP_KEEP_MIN, 60);
-    }
 }
 
 // ---------------------------------------------------------------- 抓取任务
@@ -955,4 +1079,19 @@ async fn kline_worker(state: AppState, job_id: String, start: String, end: Strin
         j.current = String::new();
         j.finished = true;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_dir_constant_matches_source() {
+        assert_eq!(BACKUP_DIR, "/tmp/ffs-db-backup");
+    }
+
+    #[test]
+    fn keep_minutes_constant() {
+        assert_eq!(BACKUP_KEEP_MIN, 60);
+    }
 }

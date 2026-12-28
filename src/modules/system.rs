@@ -18,6 +18,7 @@ use crate::time;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/ready", get(ready))
         .route("/api/trading-day", get(trading_day))
         .route("/api/trade-calendar", get(trade_calendar))
         .route("/api/docs", get(docs))
@@ -65,6 +66,14 @@ async fn health(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
         Ok(json!({"status": "ok", "pool_dates": dates.len()}))
     })
     .await
+}
+
+/// 就绪检查：数据库可连接返回 `{status:"ready"}`，否则 503（对齐源 `/api/ready`）。
+async fn ready(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    match crate::db::fetch_scalar_i64(&state.db, "SELECT 1", &[]).await {
+        Ok(_) => Ok(crate::response::success(json!({"status": "ready"}))),
+        Err(_) => Err(AppError::Http(503, "数据库不可用".into())),
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]

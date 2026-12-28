@@ -5,17 +5,17 @@
 
 | ID | 模块/范围 | 问题 | 迁移期默认处置 | 状态 |
 |---|---|---|---|---|
-| Q-001 | 数据库方言 | 原代码设计支持 MySQL/PostgreSQL（`STOCK_DATABASE_URL`），Rust 是否必须支持？当前仅 SQLite。 | 默认 SQLite（与生产 compose 一致），非 sqlite URL 启动时报清晰错误。 | OPEN |
+| Q-001 | 数据库方言 | 原代码设计支持 MySQL/PostgreSQL（`STOCK_DATABASE_URL`），Rust 是否必须支持？ | **已用户要求实现 SQLite / MySQL / PostgreSQL 无缝支持**：`sqlx::AnyPool` + 方言 SQL 适配层（占位符/聚合 CAST/ROUND/标识符/upsert），三套 schema 与自动迁移；本地 MySQL 8 / PostgreSQL 17 容器实测启动建表、108 个 GET（仅 3 个预期外部源 503）、写接口（diary/watchlist/portfolio/users）、备份与恢复（zip 内 `data.sql`/`schema.sql`/`manifest.json`，PG 自增序列重置）全部通过。设计见 `migration/DB_MIGRATION.md`。 | CLOSED |
 | Q-002 | 同花顺数据源 | 原项目使用闭源 thsdk 原生库；Rust 无等价 SDK。是否接受用直连 HTTP / 其它公开源复刻？若某些历史数据无法获得如何降级？ | 直连 HTTP 复刻 + 原降级链；数据源差异记录在模块说明。 | OPEN |
-| Q-003 | 农历/玄学 | 原项目用 vendored lunar-python 1.4.8；Rust 重写算法是否以 Python 输出为唯一 oracle？`lunar-python` 是否有许可约束需确认？ | 已纯 Rust 重写并以 vendored lunar_python 1.4.8 输出做 golden tests（1900~2100 逐日全字段对比 0 差异）；`lunar-python` 许可约束仍需确认。 | OPEN |
+| Q-003 | 农历/玄学 | 原项目用 vendored lunar-python 1.4.8；Rust 重写算法是否以 Python 输出为唯一 oracle？`lunar-python` 是否有许可约束需确认？ | **已按用户要求改用 `tyme4rs 1.5.3`（MIT，6tail/tyme4rs）**：删除手写年表/节气表（`jieqi_data.rs`、`lunar_year_data.rs`）与重复日柱表；`lunar.rs`/`daily.rs` 基于 tyme4rs 实现。与 lunar_python 1.4.8 全字段对拍：1900-01-01~2100-12-31 逐日 73414 天 + 1800~2200 每 7 天 20924 天，**0 差异**。lunar-python 不再被 Rust 使用，许可约束不再影响本仓库。 | CLOSED |
 | Q-004 | 参数校验文案 | FastAPI/Pydantic 422 message 文案与 Rust 提取器不完全一致，是否要求逐字一致？ | 已按 Pydantic v2 文案对齐：基于 openapi.json 自动生成 189 个非法入参用例，Python TestClient vs Rust axum **189/189 0 差异**（`TOTAL cases=189 same=189 diff=0`）。 | CLOSED |
-| Q-005 | 新增运维探针 | 按迁移规范新增 `/health/live`、`/health/ready`，是否可保留在最终生产？ | 保留（不影响原 `/api/health`）。 | OPEN |
-| Q-006 | 请求限制 | 新增 16MiB body 上限与 300s 单请求超时，原 FastAPI 无显式限制；是否可能影响某些大导入/长请求？ | 采用 16MiB/300s；如存在更大请求再调整。 | OPEN |
-| Q-007 | 原实现公开写接口 | `hot_rank` 等模块部分写/触发抓取接口原 main 未挂权限依赖；是否保持原样（兼容优先）还是补权限？ | 源最新提交 `a9589fc8` 已加全站登录门禁（`/api/*` 除白名单外均需登录），Rust 已同步；路由级权限点保持与原实现一致。 | OPEN |
-| Q-008 | 数据库迁移 | 原 `db.migrate()` 会为极旧库动态补列；当前只导出最新 schema 幂等 DDL。是否需支持旧版本库升级？ | 支持当前 1.8GB 存量库；极旧库兼容后续确认。 | OPEN |
-| Q-009 | 多实例调度 | 原调度器无线程/分布式锁，多副本会重复执行；Rust 是否仍单实例部署？ | 保持单实例语义（与原一致），文档注明。 | OPEN |
-| Q-010 | 外部源契约测试 | 外部行情接口在测试时可能不可达/数据变化，契约测试是否允许离线 fixture + 记差异？ | 允许，外部数据实时性差异单列，不影响接口契约。 | OPEN |
-| Q-011 | xuanxue 非法入参 | `GET /api/xuanxue/calendar/month?month=2026-12`：Python 未捕获 `ValueError` 返回 500「服务器内部错误」。 | 已按行为 oracle 对齐：Rust 同样返回 500；缺失 `month` 返回 422 `month: Field required`。是否要保留源 bug 待确认。 | OPEN |
+| Q-005 | 新增运维探针 | 按迁移规范新增 `/health/live`、`/health/ready`，是否可保留在最终生产？ | **已按用户要求与 Python 保持一致**：移除 `/health/live`、`/health/ready`，仅保留原 `/api/health`；README/Dockerfile HEALTHCHECK 均使用 `/api/health`。 | CLOSED |
+| Q-006 | 请求限制 | 新增 16MiB body 上限与 300s 单请求超时，原 FastAPI 无显式限制；是否可能影响某些大导入/长请求？ | **已按用户要求关闭**：移除 `DefaultBodyLimit` 与 `TimeoutLayer`，与原 FastAPI 一致不限 body/超时；如需限流/限大小建议在反向代理层配置。 | CLOSED |
+| Q-007 | 原实现公开写接口 | `hot_rank` 等模块部分写/触发抓取接口原 main 未挂权限依赖；是否保持原样（兼容优先）还是补权限？ | **已关闭**：源 `a9589fc8` 全站登录门禁（`/api/*` 除白名单与 iframe 子资源 `/api/hot-rank/heat-list`、`/api/hot-rank/heat-proxy/*` 外均需登录）已在 Rust 对齐；路由级权限点保持与源实现一致，不额外收窄。 | CLOSED |
+| Q-008 | 数据库迁移 | 原 `db.migrate()` 会为极旧库动态补列；当前只导出最新 schema 幂等 DDL。是否需支持旧版本库升级？ | **已实现自动无痛迁移**：启动顺序 `建表 → migrate_legacy（补列/删废弃索引表列） → 建索引 → ensure_indexes（补缺失索引） → 写 meta.schema_version`，三方言通用、幂等且保留存量数据；Rust 单测 `legacy_schema_auto_migrates_without_data_loss` 覆盖。设计文档 `migration/DB_MIGRATION.md`。 | CLOSED |
+| Q-009 | 多实例调度 | 原调度器无线程/分布式锁，多副本会重复执行；Rust 是否仍单实例部署？ | **已按用户确认仅单实例部署**：保持与原一致的无分布式锁单副本语义，README 部署章节明确说明。 | CLOSED |
+| Q-010 | 外部源契约测试 | 外部行情接口在测试时可能不可达/数据变化，契约测试是否允许离线 fixture + 记差异？ | **已按用户要求关闭**：允许离线 fixture 契约测试，外部实时性差异记录于各模块说明（Q-002/Q-014）。 | CLOSED |
+| Q-011 | xuanxue 非法入参 | `GET /api/xuanxue/calendar/month?month=2026-12`：Python 未捕获 `ValueError` 返回 500「服务器内部错误」。 | **已两端高质量修复**：Python 与 Rust 同步将 `month` 校验为必填、`^\d{6}$`、年份 1800~2200 且月份 01~12；非法格式返回 422 `month: String should match pattern '^\d{6}$'`，非法年月返回 422 `month: Input should be a valid month`，缺失返回 `month: Field required`；按月天数安全遍历避免 9999-12 溢出。`zt_count` 真实累加见 Q-012。 | CLOSED |
 | Q-012 | xuanxue 涨停家数 | Python `app/routers/xuanxue.py::xuanxue_calendar_month` 中 `zt_dates = {r["date"]: zt_dates.get(r["date"], 0) + 1 for r in pool}` 的字典推导式读取的是推导开始前的空 dict，导致每个有涨停池数据的日期 `zt_count` 恒为 1（而非真实家数）。 | **用户确认「同步修复两端」**：Python 改为显式累加，Rust 同步为真实计数。对拍 `month=202612` 0 差异（20261201=65、20261202=85、20261203=88、20261204=37、20261205=0，合计 720，14 个非零日）。 | CLOSED |
 | Q-013 | OpenAPI 文档 | 新提交 `a9589fc8` 的公开白名单含 `/api/docs`、`/api/openapi.json`（FastAPI 内置）；Rust 侧原先未实现文档端点。 | 已实现：`/api/docs` 返回与源一致的 Swagger UI HTML，`/api/openapi.json` 返回由源 `app.openapi()` 导出的 JSON（`src/modules/system.rs`、`src/modules/swagger_ui.html`、`migration/audit/openapi.json`）。 | CLOSED |
 | Q-014 | 外部 HTTP 错误文案 | 上游失败时 Rust reqwest 的底层错误文本与 Python requests 不同（如 `HTTP status server error (501 Not Implemented) for url (...)` vs `501 Server Error: Not Implemented for url: ...`），状态码与业务前缀已对齐。 | **已记录为已知非业务差异**：`/api/indices/kline` 已改为 requests 风格 `{status} {Client|Server} Error: {reason} for url: {url}`（有单测）；其它模块仅在外部上游失败时底层错误文本可能不同，HTTP 状态码、业务前缀和统一信封一致。如需逐字一致需逐模块统一替换上游错误构造点。 | KNOWN DIFF |

@@ -99,10 +99,10 @@ async fn backfill_supports(state: &AppState) -> AppResult<Value> {
     if !fixed.is_empty() {
         let mut tx = state.db.begin().await?;
         for (tid, s) in &fixed {
-            sqlx::query(
+            sqlx::query(&crate::db::dialect_sql(
                 "UPDATE track_pool SET support_close=?, support_half=?, support_open=?, support_low=? \
                  WHERE id=?",
-            )
+            ))
             .bind(s.0)
             .bind(s.1)
             .bind(s.2)
@@ -157,12 +157,14 @@ async fn backfill_above_support(state: &AppState) -> AppResult<i64> {
             continue;
         };
         let lvl = nearest_support(num(r, "close"), s.0, s.1, s.2, s.3);
-        sqlx::query("UPDATE track_daily SET above_support=? WHERE track_id=? AND date=?")
-            .bind(lvl)
-            .bind(tid)
-            .bind(str_(r, "date"))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(&crate::db::dialect_sql(
+            "UPDATE track_daily SET above_support=? WHERE track_id=? AND date=?",
+        ))
+        .bind(lvl)
+        .bind(tid)
+        .bind(str_(r, "date"))
+        .execute(&mut *tx)
+        .await?;
         count += 1;
     }
     tx.commit().await?;
@@ -216,10 +218,10 @@ async fn reset_misjudged(state: &AppState) -> AppResult<Value> {
     }
     let mut tx = state.db.begin().await?;
     for (tid, meta) in &targets {
-        sqlx::query(
+        sqlx::query(&crate::db::dialect_sql(
             "UPDATE track_pool SET status='watching', exit_reason=NULL, exit_date=NULL, meta_json=? \
              WHERE id=?",
-        )
+        ))
         .bind(meta)
         .bind(*tid)
         .execute(&mut *tx)

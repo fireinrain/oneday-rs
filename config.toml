@@ -10,9 +10,11 @@ dir = "data"
 # 数据库连接串，SQLAlchemy 方言无关，支持 sqlite / mysql / postgresql。
 # 优先级：环境变量 STOCK_DATABASE_URL > 本项 > 默认 sqlite（data.dir/stock.db）
 # 留空走默认 SQLite。
-# 示例（需在 requirements.txt 中启用对应驱动）：
-#   mysql+pymysql://user:pass@host:3306/ffs?charset=utf8mb4
-#   postgresql+psycopg2://user:pass@host:5432/ffs
+# 示例（支持 SQLite / MySQL / PostgreSQL，也兼容带 +driver 的写法）：
+#   sqlite:////abs/path/stock.db
+#   mysql://user:pass@host:3306/ffs
+#   postgresql://user:pass@host:5432/ffs
+# MySQL / PostgreSQL 的备份接口同样可用（逻辑导出 zip：data.sql + schema.sql + manifest.json）
 url = ""
 
 [review]
