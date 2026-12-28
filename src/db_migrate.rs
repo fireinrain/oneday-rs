@@ -1030,7 +1030,7 @@ mod tests {
     #[test]
     fn schema_parser_finds_business_tables_and_columns() {
         let t = business_schema();
-        assert_eq!(t.len(), 54);
+        assert_eq!(t.len(), 55);
         let diary = t.iter().find(|x| x.name == "diary").unwrap();
         assert!(diary.columns.iter().any(|(c, _)| c == "profit_pct"));
         assert_eq!(diary.pk, vec!["id".to_string()]);

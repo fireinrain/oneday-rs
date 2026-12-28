@@ -747,6 +747,15 @@ CREATE INDEX IF NOT EXISTS "idx_call_auction_code_date" ON "call_auction_snapsho
 CREATE INDEX IF NOT EXISTS "idx_cb_volume_code_date" ON "cb_volume_pool" ("code", "date");
 CREATE INDEX IF NOT EXISTS "idx_cls_industry_snap_ts" ON "cls_industry_board_snapshot" ("snap_ts");
 
+CREATE TABLE IF NOT EXISTS "call_auction_validation_cache" (
+  "max_dates" BIGINT NOT NULL,
+  "engine_version" BIGINT NOT NULL DEFAULT 1,
+  "computed_at" VARCHAR(64) NOT NULL,
+  "data_sig" VARCHAR(160),
+  "payload" TEXT NOT NULL,
+  PRIMARY KEY ("max_dates")
+);
+
 CREATE TABLE IF NOT EXISTS "adj_factor" (
   "code" VARCHAR(64) NOT NULL,
   "date" VARCHAR(8) NOT NULL,

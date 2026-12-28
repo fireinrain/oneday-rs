@@ -1193,85 +1193,59 @@ export interface CryptoMarketResult {
 }
 
 // ── 集合竞价快照 ────────────────────────────────────────────────────────────────
+// 竞价列表接口默认只返回表格消费的字段（后端 auction.TABLE_ITEM_FIELDS）：
+// 可见列 + 单元格悬停说明 + 本地排序/筛选；详情/兼容全量字段传 detail=true。
 export interface AuctionItem {
-  date: string
   code: string
   name: string
   price: number | null          // 竞价成交价（=今开）
-  pre_close: number | null
-  open: number | null
   gap_pct: number | null        // 高开幅度 %
   vol: number | null            // 竞价成交量（手）
   amount: number | null         // 竞价成交额（元）
-  float_mv: number | null       // 流通市值（元），抓取时落库
-  free_float_mv: number | null  // 自由流通市值（元）= 自由流通股本 × 竞价价
-  amount_mv_pct: number | null  // 竞价额 / 流通市值（%）
-  amount_ffmv_pct: number | null // 竞价额 / 自由流通市值（%），AQS 第三维度口径
   turnover: number | null
-  captured_at: string | null
-  prev_date: string | null
-  prev_gap_pct: number | null
-  prev_vol: number | null
-  prev_amount: number | null
+  amount_mv_pct: number | null  // 竞价额 / 流通市值（%）
+  vol_vs5: number | null        // 今日量 / 过去5日均量（自建口径）
+  vol_vs5_n: number | null      // 自建均量实际样本数（缺快照时 < 5）
+  vol_vs5_prior: number | null  // 同板中位量比先验
+  vol_vs5_shrunk: number | null // 按样本量向先验收缩后的量/5均
+  vol_vs5_low_conf: boolean     // 均量样本 < 3 天
   vol_chg_pct: number | null    // 量环比 %
   amount_chg_pct: number | null // 额环比 %
   gap_chg_pp: number | null     // 高开差（百分点）
-  vol_vs5: number | null        // 今日量 / 过去5日均量（自建口径）
-  vol_vs5_n: number             // 自建 5 日均量实际样本数（缺快照时 < 5）
-  board_gap_pct: number | null  // 同板块当日高开中位数（竞价环境）
-  industry: string | null       // 持久行业表里的行业名
-  industry_gap_pct: number | null // 同行业（样本≥3）当日高开中位数；否则用 board_gap_pct
-  ret_1d: number | null
+  prev_gap_pct: number | null
   ret_3d: number | null
   ret_5d: number | null
   ret_10d: number | null
   ret_20d: number | null
-  close_vs_ma5: number | null
-  dist_20d_high: number | null
   excess_ret_5d: number | null
-  limit_up_streak: number | null
-  volatility_10d: number | null
-  volatility_20d: number | null
-  kline_n: number
+  dist_20d_high: number | null
+  industry: string | null       // 持久行业表里的行业名
+  industry_gap_pct: number | null // 同行业（样本≥3）当日高开中位数
+  board_gap_pct: number | null  // 同板块当日高开中位数
   gap_norm_pct: number | null   // 按板块涨跌停幅度归一化后的高开幅度
-  vol_vs5_prior: number | null  // 同板中位量比先验
-  vol_vs5_shrunk: number | null // 按样本量向先验收缩后的量/5均
-  vol_vs5_low_conf: boolean     // 均量样本 < 3 天
+  volatility_20d: number | null // 本地 SortKey 保留键
   aqs_score: number | null      // AQS v2 固定 100 分制总分（0~100）
-  aqs_score_raw: number | null  // 扣风险后的原始分（与 aqs_score 同值，兼容旧字段）
+  aqs_pct: number | null        // 同日可排名样本内百分位 0~100
+  aqs_decile: number | null     // 同日十分位 1~10（10 最强）
+  aqs_rank: number | null       // 同日可排名样本内名次（1 最强）
   aqs_signal: number | null     // 竞价信号层已观测得分（满 60）
-  aqs_signal_max: number
-  aqs_signal_filled: number | null
-  aqs_signal_scored: number | null
   aqs_history: number | null    // 历史趋势层已观测得分（满 40）
-  aqs_history_max: number
-  aqs_history_filled: number | null
-  aqs_history_scored: number | null
   aqs_risk: number              // 风险惩罚合计（最多扣 40）
   aqs_risk_overheat: number
   aqs_risk_limitup: number
   aqs_risk_volatility: number
   aqs_risk_weakness: number
-  aqs_max: number               // 实际可观测的正向权重和（<100 表示其余用中性先验填充）
+  aqs_max: number               // 实际可观测的正向权重和
   aqs_coverage: number | null   // aqs_max / 100
   aqs_filled_weight: number | null
-  aqs_neutral_fill: number | null
   aqs_missing_dims: string[]
-  aqs_risk_coverage: number | null
   aqs_rankable: boolean         // 正向覆盖度≥80% 且风险覆盖度≥75%
   aqs_liquidity_ok: boolean     // 竞价额 >= 200 万
-  aqs_limit_pct: number
-  aqs_limit_price: number | null
-  aqs_open_limit_up: boolean    // 竞价开盘即涨停
-  aqs_st: boolean
   aqs_tradable: boolean         // 非 ST + 量额达标 + 非涨停开
   aqs_overheat_consensus: boolean // 历史强势且当日仍大幅高开（一致过热）
   aqs_overheat_reasons: string[]
   aqs_candidate: boolean        // rankable + tradable + 未一致过热
   aqs_candidate_blockers: string[]
-  aqs_pct: number | null        // 同日可排名样本内百分位 0~100
-  aqs_decile: number | null     // 同日十分位 1~10（10 最强）
-  aqs_rank: number | null       // 同日可排名样本内名次（1 最强）
 }
 
 export interface AuctionMarketEnv {
@@ -1337,6 +1311,24 @@ export interface AuctionValidationGroup {
   avg_mae: number | null
 }
 
+export interface AuctionValidationJob {
+  task_id: string | null
+  status: 'idle' | 'running' | 'done' | 'failed' | 'fresh' | 'cooldown'
+  running: boolean
+  phase: string
+  done: number
+  total: number
+  progress: number
+  max_dates: number | null
+  reason: string | null
+  started_at: string | null
+  finished_at: string | null
+  error: string | null
+  computed_at: string | null
+  started?: boolean
+  message?: string
+}
+
 export interface AuctionValidationResult {
   method: {
     entry: string
@@ -1360,6 +1352,14 @@ export interface AuctionValidationResult {
   candidates: AuctionValidationGroup
   small_sample: boolean
   notes: string[]
+  /** 是否已有持久化的后台预计算结果；false 时其余统计字段为空壳 */
+  ready: boolean
+  /** 持久化结果生成时间（ISO，东八区）；未生成时为 null */
+  computed_at: string | null
+  /** 快照/日 K 已比该结果更新（后台会自动重算） */
+  stale: boolean
+  /** 当前（或最近一次）后台验证任务进度 */
+  job: AuctionValidationJob
 }
 
 /** 历史走势：按已有竞价快照日聚合，缺快照的日子不会出现（不是补 0） */
@@ -1945,8 +1945,9 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   // 加密观察：CoinLore 免费源市值前 60 币种，后端 15s 缓存
   cryptoSnapshot: () => http.get('/api/crypto/snapshot').then((r) => r.data as CryptoMarketResult),
   // 集合竞价快照：免费源只在 9:25~9:30 有效，历史无法补抓（后端 60s 缓存）
-  auctionSnapshot: (date = '', sort = 'gap_pct', limit = 300, order = 'desc') =>
-    http.get('/api/auction/snapshot', { params: { date, sort, limit, order } })
+  // 默认 detail=false 只返回表格字段；detail=true 返回全量（调试/兼容）
+  auctionSnapshot: (date = '', sort = 'gap_pct', limit = 300, order = 'desc', detail = false) =>
+    http.get('/api/auction/snapshot', { params: { date, sort, limit, order, detail } })
       .then((r) => r.data as AuctionResult),
   auctionDates: () =>
     http.get('/api/auction/dates').then((r) => r.data as { dates: string[]; latest: string | null }),
@@ -1957,6 +1958,12 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   auctionValidation: (maxDates = 120) =>
     http.get('/api/auction/validation', { params: { max_dates: maxDates } })
       .then((r) => r.data as AuctionValidationResult),
+  auctionValidationJob: () =>
+    http.get('/api/auction/validation/job')
+      .then((r) => r.data as AuctionValidationJob),
+  auctionValidationRecompute: (maxDates = 120, force = true) =>
+    http.post('/api/auction/validation/recompute', null, { params: { max_dates: maxDates, force } })
+      .then((r) => r.data as AuctionValidationJob),
   auctionCapture: (date = '', force = false) =>
     http.post('/api/auction/capture', null, { params: { date, force } })
       .then((r) => r.data as AuctionCaptureResult),

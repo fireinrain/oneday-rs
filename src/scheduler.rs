@@ -18,6 +18,7 @@ use crate::store;
 /// 启动全部后台循环（幂等：每个循环一个 tokio 任务）。
 pub fn start_all(state: AppState) {
     tokio::spawn(auction_loop(state.clone()));
+    tokio::spawn(auction_validation_loop(state.clone()));
     tokio::spawn(hot_rank_loop(state.clone()));
     tokio::spawn(cb_rescan_loop(state.clone()));
     tokio::spawn(backfill_loop(state.clone()));
@@ -132,6 +133,34 @@ async fn preopen_factor_loop(state: AppState) {
             done_date = today;
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
+/// 触发历史验证后台计算（采集后 / 收盘日更后 / 定时巡检兜底）。
+pub async fn trigger_auction_validation(state: &AppState, reason: &str) {
+    match crate::modules::auction::validation::schedule_validation_job(state, 120, reason, false)
+        .await
+    {
+        Ok(v) => {
+            if v.get("started").and_then(Value::as_bool) == Some(true) {
+                tracing::info!("auction: 历史验证后台计算已触发（{reason}）");
+            }
+        }
+        Err(e) => tracing::warn!("auction: 触发历史验证后台计算失败（{reason}）：{e}"),
+    }
+}
+
+/// 竞价历史验证定时巡检：迁移中不跑，口径切到 raw 后按缓存过期自动后台重算。
+async fn auction_validation_loop(state: AppState) {
+    loop {
+        let running = crate::modules::data_admin::price_migrate::is_running();
+        let mode = crate::store::kline_price_mode(&state.db)
+            .await
+            .unwrap_or_default();
+        if !running && mode == "raw" {
+            trigger_auction_validation(&state, "scheduler").await;
+        }
+        tokio::time::sleep(Duration::from_secs(300)).await;
     }
 }
 
@@ -267,6 +296,8 @@ async fn daily_loop(state: AppState) {
             }
             if status == "retry" {
                 tracing::error!("daily: 今日已重试 {attempts} 次仍失败，等次日增量补齐");
+            } else if status == "done" {
+                trigger_auction_validation(&state, "daily").await;
             }
             attempts = 0;
             // 睡到次日 15:25:10

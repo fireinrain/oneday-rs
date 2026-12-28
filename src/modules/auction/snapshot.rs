@@ -12,6 +12,70 @@ use super::aqs::{self, board_median, board_of, fv, median, price_features, value
 use super::store as astore;
 use super::{day_snapshot, read_quality, SORT_KEYS};
 
+/// 默认快照响应保留的表头/悬停/本地排序字段白名单（缺键不补 null）。
+pub const TABLE_ITEM_FIELDS: [&str; 50] = [
+    "code",
+    "name",
+    "price",
+    "gap_pct",
+    "vol",
+    "amount",
+    "turnover",
+    "amount_mv_pct",
+    "vol_vs5",
+    "vol_vs5_n",
+    "vol_vs5_prior",
+    "vol_vs5_shrunk",
+    "vol_vs5_low_conf",
+    "vol_chg_pct",
+    "amount_chg_pct",
+    "gap_chg_pp",
+    "prev_gap_pct",
+    "ret_3d",
+    "ret_5d",
+    "ret_10d",
+    "ret_20d",
+    "excess_ret_5d",
+    "dist_20d_high",
+    "industry",
+    "industry_gap_pct",
+    "board_gap_pct",
+    "gap_norm_pct",
+    "aqs_score",
+    "aqs_pct",
+    "aqs_decile",
+    "aqs_rank",
+    "aqs_signal",
+    "aqs_history",
+    "aqs_risk",
+    "aqs_risk_overheat",
+    "aqs_risk_limitup",
+    "aqs_risk_volatility",
+    "aqs_risk_weakness",
+    "aqs_max",
+    "aqs_coverage",
+    "aqs_filled_weight",
+    "aqs_missing_dims",
+    "aqs_rankable",
+    "aqs_liquidity_ok",
+    "aqs_tradable",
+    "aqs_overheat_consensus",
+    "aqs_overheat_reasons",
+    "aqs_candidate",
+    "aqs_candidate_blockers",
+    "volatility_20d",
+];
+
+pub fn table_item(item: Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for k in TABLE_ITEM_FIELDS {
+        if let Some(v) = item.get(k) {
+            out.insert(k.to_string(), v.clone());
+        }
+    }
+    out
+}
+
 fn round_to(x: f64, digits: i32) -> f64 {
     crate::modules::common::py_round(x, digits)
 }
@@ -432,6 +496,7 @@ pub async fn snapshot(
     sort: &str,
     limit: i64,
     order: &str,
+    detail: bool,
 ) -> AppResult<Value> {
     let all_dates = astore::call_auction_dates(state).await?;
     let d = if !date_.is_empty() {
@@ -468,7 +533,18 @@ pub async fn snapshot(
     let raw_cap = if limit == 0 { 300 } else { limit };
     let cap = raw_cap.clamp(1, 6000) as usize;
     let mut out = full;
-    out["items"] = Value::Array(items.into_iter().take(cap).map(Value::Object).collect());
+    let rows: Vec<Value> = items
+        .into_iter()
+        .take(cap)
+        .map(|m| {
+            if detail {
+                Value::Object(m)
+            } else {
+                Value::Object(table_item(m))
+            }
+        })
+        .collect();
+    out["items"] = Value::Array(rows);
     Ok(out)
 }
 
@@ -546,5 +622,128 @@ mod tests {
     fn median_helper() {
         assert_eq!(median_of(vec![3.0, 1.0, 2.0]), Some(2.0));
         assert_eq!(median_of(vec![]), None);
+    }
+
+    #[test]
+    fn table_item_projects_whitelist_without_filling_missing() {
+        let internal = [
+            "date",
+            "pre_close",
+            "float_mv",
+            "free_float_mv",
+            "volume_ratio",
+            "captured_at",
+            "amount_ffmv_pct",
+            "prev_date",
+            "prev_vol",
+            "prev_amount",
+            "ret_1d",
+            "close_vs_ma5",
+            "limit_up_streak",
+            "volatility_10d",
+            "kline_n",
+            "aqs_score_raw",
+            "aqs_signal_max",
+            "aqs_signal_filled",
+            "aqs_signal_scored",
+            "aqs_history_max",
+            "aqs_history_filled",
+            "aqs_history_scored",
+            "aqs_neutral_fill",
+            "aqs_risk_coverage",
+            "aqs_limit_pct",
+            "aqs_limit_price",
+            "aqs_open_limit_up",
+            "aqs_st",
+        ];
+        for f in internal {
+            assert!(!TABLE_ITEM_FIELDS.contains(&f), "{f} 不应在白名单");
+        }
+        let mut item = Map::new();
+        item.insert("code".into(), json!("600000"));
+        item.insert("gap_pct".into(), json!(5.0));
+        item.insert("aqs_score".into(), json!(72.5));
+        item.insert("aqs_score_raw".into(), json!(72.5));
+        item.insert("captured_at".into(), json!("20260106092500"));
+        let out = table_item(item);
+        assert_eq!(out.get("code"), Some(&json!("600000")));
+        assert_eq!(out.get("aqs_score"), Some(&json!(72.5)));
+        assert!(!out.contains_key("aqs_score_raw"));
+        assert!(!out.contains_key("captured_at"));
+        assert!(!out.contains_key("name"));
+
+        let mut minimal = Map::new();
+        minimal.insert("code".into(), json!("600000"));
+        minimal.insert("gap_pct".into(), json!(1.0));
+        minimal.insert("aqs_score_raw".into(), json!(50.0));
+        let only = table_item(minimal);
+        assert_eq!(only.len(), 2);
+        assert!(!only.contains_key("aqs_score"));
+    }
+
+    #[tokio::test]
+    async fn snapshot_projection_detail_sort_and_limit() {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir =
+            std::env::temp_dir().join(format!("oneday-auction-snap-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite:///{}", dir.join("test.db").display());
+        let cfg = crate::config::Config::for_test(&dir, url);
+        let state = AppState::new(cfg).await.unwrap();
+        crate::store::save_trade_calendar(
+            &state.db,
+            &["20260105".to_string(), "20260106".to_string()],
+            1,
+        )
+        .await
+        .unwrap();
+        let d = "20260106";
+        for (code, gap, amount) in [("600000", 5.0, 1000.0), ("600001", 3.0, 5000.0)] {
+            let mut row = RowMap::new();
+            row.insert("date".into(), json!(d));
+            row.insert("code".into(), json!(code));
+            row.insert("name".into(), json!("测试"));
+            row.insert("price".into(), json!(10.5));
+            row.insert("pre_close".into(), json!(10.0));
+            row.insert("gap_pct".into(), json!(gap));
+            row.insert("vol".into(), json!(100.0));
+            row.insert("amount".into(), json!(amount));
+            row.insert("float_mv".into(), json!(1e9));
+            row.insert("free_float_mv".into(), json!(1e9));
+            row.insert("turnover".into(), json!(0.5));
+            row.insert("volume_ratio".into(), json!(1.2));
+            row.insert("captured_at".into(), json!(format!("{d}092500")));
+            astore::save_call_auction_snapshot(&state, &[row])
+                .await
+                .unwrap();
+        }
+        let slim = snapshot(&state, d, "amount_ffmv_pct", 2, "desc", false)
+            .await
+            .unwrap();
+        let items = slim["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        // 按未返回字段 amount_ffmv_pct 排序仍有效（默认裁剪前排序）
+        assert_eq!(items[0]["code"], "600001");
+        assert!(items[0].get("aqs_score_raw").is_none());
+        assert!(items[0].get("date").is_none());
+        assert!(items[0].get("free_float_mv").is_none());
+
+        let full = snapshot(&state, d, "amount_ffmv_pct", 2, "desc", true)
+            .await
+            .unwrap();
+        let full_items = full["items"].as_array().unwrap();
+        assert_eq!(full_items[0]["code"], "600001");
+        assert!(full_items[0].get("aqs_score_raw").is_some());
+        assert_eq!(full_items[0]["date"], d);
+
+        let limited = snapshot(&state, d, "gap_pct", 1, "desc", false)
+            .await
+            .unwrap();
+        let arr = limited["items"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["code"], "600000");
+        assert_eq!(limited["total"], 2);
     }
 }

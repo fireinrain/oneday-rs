@@ -1,8 +1,9 @@
 {
   "GET /api/auction/snapshot": {
     "status": "VERIFIED",
-    "test": "冒烟 真实库 7 日快照，AQS v2 字段完整（limit=2）；oracle HTTP 对拍 0 差异",
-    "note": ""
+    "test": "snapshot::tests::snapshot_projection_detail_sort_and_limit、table_item_projects_whitelist_without_filling_missing；validation_http_contract（非法 detail 422）；原 oracle HTTP 对拍 0 差异",
+    "note": "默认按 TABLE_ITEM_FIELDS 裁剪（缺键不补 null），detail=true 返回全量；排序/截断先于投影，Redis 日缓存保持全量",
+    "verification": "离线/本地已验证"
   },
   "GET /api/auction/dates": {
     "status": "VERIFIED",
@@ -16,8 +17,9 @@
   },
   "GET /api/auction/validation": {
     "status": "VERIFIED",
-    "test": "冒烟 max_dates=2 → 2021 样本，IC 0.176；oracle HTTP 对拍 0 差异",
-    "note": ""
+    "test": "validation::tests::read_persisted_result_upsert_and_stale_signature、background_job_singleflight_fresh_and_cooldown、validation_http_contract_read_job_and_recompute",
+    "note": "只读后台预计算并持久化的 call_auction_validation_cache；返回 ready/computed_at/stale/job；不在请求内同步重算",
+    "verification": "离线/本地已验证"
   },
   "POST /api/auction/capture": {
     "status": "VERIFIED",
@@ -954,6 +956,18 @@
     "status": "VERIFIED",
     "test": "本地 HTTP 契约 data_admin::tests::bj_purge_http_contract_auth_validation_tasks_and_polling（401/403、任务 running→done 轮询字段、未知/不匹配 task_id 404 task not found）",
     "note": "查询北交所清理任务进度/结果（super_admin）；task_id 不存在或不匹配 404 task not found",
+    "verification": "离线/本地已验证"
+  },
+  "GET /api/auction/validation/job": {
+    "status": "VERIFIED",
+    "test": "validation_http_contract_read_job_and_recompute（无缓存 idle 字段完整、鉴权 401，recompute 后轮询 done）",
+    "note": "后台历史验证任务进度（idle/running/done/failed；单飞）",
+    "verification": "离线/本地已验证"
+  },
+  "POST /api/auction/validation/recompute": {
+    "status": "VERIFIED",
+    "test": "validation_http_contract_read_job_and_recompute（data:write 权限、force/max_dates 解析 422、启动任务 started=true、完成后 GET validation ready=true）",
+    "note": "手动触发历史验证后台重算（异步单飞，默认 force=true 跳过新鲜度与冷却）",
     "verification": "离线/本地已验证"
   }
 }

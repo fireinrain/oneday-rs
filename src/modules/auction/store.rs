@@ -354,3 +354,83 @@ pub async fn prune_call_auction_snapshot(state: &AppState, keep_days: i64) -> Ap
     tx.commit().await?;
     Ok(deleted)
 }
+
+/// 这些快照日出现过的全部代码（去重升序，过滤北交所），供历史验证一次批量取日 K。
+pub async fn call_auction_codes_for_dates(
+    state: &AppState,
+    dates: &[String],
+) -> AppResult<Vec<String>> {
+    let ds: Vec<&String> = dates
+        .iter()
+        .filter(|d| d.len() == 8 && d.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    if ds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ph = vec!["?"; ds.len()].join(",");
+    let binds: Vec<DbVal> = ds.iter().map(|d| DbVal::text((*d).clone())).collect();
+    let rows = db::fetch_all(
+        &state.db,
+        &format!(
+            "SELECT DISTINCT code FROM call_auction_snapshot WHERE date IN ({ph}) ORDER BY code"
+        ),
+        &binds,
+    )
+    .await?;
+    let codes: Vec<String> = rows
+        .into_iter()
+        .filter_map(|r| r.get("code").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    Ok(crate::codes::drop_bj_codes(codes))
+}
+
+/// 某日快照原始行数（判定同日重抓数据是否变化）。
+pub async fn call_auction_count_by_date(state: &AppState, date: &str) -> AppResult<i64> {
+    if date.is_empty() {
+        return Ok(0);
+    }
+    db::count(
+        &state.db,
+        "SELECT COUNT(*) FROM call_auction_snapshot WHERE date = ?",
+        &[DbVal::text(date)],
+    )
+    .await
+}
+
+/// 读取某 max_dates 的历史验证持久化结果。
+pub async fn get_call_auction_validation(
+    state: &AppState,
+    max_dates: i64,
+) -> AppResult<Option<RowMap>> {
+    db::fetch_one(
+        &state.db,
+        "SELECT max_dates, engine_version, computed_at, data_sig, payload \
+         FROM call_auction_validation_cache WHERE max_dates = ?",
+        &[DbVal::Int(max_dates)],
+    )
+    .await
+}
+
+/// upsert 历史验证结果；同一 max_dates 只留最新一份。
+pub async fn save_call_auction_validation(
+    state: &AppState,
+    max_dates: i64,
+    engine_version: i64,
+    computed_at: &str,
+    data_sig: &str,
+    payload_json: &str,
+) -> AppResult<()> {
+    let mut row = RowMap::new();
+    row.insert("max_dates".into(), json!(max_dates));
+    row.insert("engine_version".into(), json!(engine_version));
+    row.insert("computed_at".into(), json!(computed_at));
+    row.insert("data_sig".into(), json!(data_sig));
+    row.insert("payload".into(), json!(payload_json));
+    db::upsert_row(
+        &state.db,
+        "call_auction_validation_cache",
+        &row,
+        &["max_dates"],
+    )
+    .await
+}

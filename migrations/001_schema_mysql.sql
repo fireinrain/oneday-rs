@@ -757,6 +757,15 @@ CREATE TABLE IF NOT EXISTS `call_auction_daily_stat` (
 
 -- 与源索引对应的 PostgreSQL/SQLite 索引已在 CREATE TABLE 中内联（MySQL 索引名表内唯一）。
 
+CREATE TABLE IF NOT EXISTS `call_auction_validation_cache` (
+  `max_dates` BIGINT NOT NULL,
+  `engine_version` BIGINT NOT NULL DEFAULT 1,
+  `computed_at` VARCHAR(64) NOT NULL,
+  `data_sig` VARCHAR(160),
+  `payload` LONGTEXT NOT NULL,
+  PRIMARY KEY (`max_dates`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS `adj_factor` (
   `code` VARCHAR(64) NOT NULL,
   `date` VARCHAR(8) NOT NULL,

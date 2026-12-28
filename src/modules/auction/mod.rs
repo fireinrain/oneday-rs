@@ -89,6 +89,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/auction/dates", get(dates_route))
         .route("/api/auction/history", get(history_route))
         .route("/api/auction/validation", get(validation_route))
+        .route("/api/auction/validation/job", get(validation_job_route))
+        .route(
+            "/api/auction/validation/recompute",
+            post(validation_recompute_route),
+        )
         .route("/api/auction/capture", post(capture_route))
 }
 
@@ -102,6 +107,8 @@ struct SnapshotQuery {
     limit: String,
     #[serde(default = "desc_default")]
     order: String,
+    #[serde(default)]
+    detail: Option<String>,
 }
 fn gap_default() -> String {
     "gap_pct".into()
@@ -141,9 +148,11 @@ async fn snapshot_route(
 ) -> AppResult<Json<Value>> {
     user.require_perm("data:read")?;
     let limit = crate::extract::pydantic_int("limit", &q.limit)?;
-    let kwargs = json!({"date": q.date, "sort": q.sort, "limit": limit, "order": q.order});
+    let detail = crate::extract::pydantic_bool_opt("detail", q.detail.as_deref())?.unwrap_or(false);
+    let kwargs =
+        json!({"date": q.date, "sort": q.sort, "limit": limit, "order": q.order, "detail": detail});
     crate::modules::common::cached_ok(&state, "api:auction", "snapshot", kwargs, 60, || async {
-        snapshot::snapshot(&state, &q.date, &q.sort, limit, &q.order).await
+        snapshot::snapshot(&state, &q.date, &q.sort, limit, &q.order, detail).await
     })
     .await
 }
@@ -174,6 +183,14 @@ async fn history_route(
     .await
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct ValidationRecomputeQuery {
+    #[serde(default = "max_dates_default")]
+    max_dates: String,
+    #[serde(default)]
+    force: Option<String>,
+}
+
 async fn validation_route(
     State(state): State<AppState>,
     user: AuthUser,
@@ -181,15 +198,27 @@ async fn validation_route(
 ) -> AppResult<Json<Value>> {
     user.require_perm("data:read")?;
     let max_dates = crate::extract::pydantic_int("max_dates", &q.max_dates)?;
-    crate::modules::common::cached_ok(
-        &state,
-        "api:auction",
-        "validation",
-        json!({"max_dates": max_dates}),
-        300,
-        || async { validation::validation(&state, max_dates).await },
-    )
-    .await
+    Ok(success(validation::validation(&state, max_dates).await?))
+}
+
+async fn validation_job_route(
+    State(_state): State<AppState>,
+    user: AuthUser,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    Ok(success(validation::validation_job_state()))
+}
+
+async fn validation_recompute_route(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ApiQuery(q): ApiQuery<ValidationRecomputeQuery>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:write")?;
+    let max_dates = crate::extract::pydantic_int("max_dates", &q.max_dates)?;
+    let force = crate::extract::pydantic_bool_opt("force", q.force.as_deref())?.unwrap_or(true);
+    let out = validation::start_validation_job(&state, max_dates, force, "manual").await?;
+    Ok(success(out))
 }
 
 async fn capture_route(
@@ -515,6 +544,15 @@ async fn capture_apply(
             "竞价快照 {d} 落库 {n} 行，覆盖 {}%",
             crate::modules::common::py_round(cov.unwrap_or(0.0) * 100.0, 1)
         );
+        let reason = format!("capture:{d}");
+        match validation::schedule_validation_job(state, 120, &reason, false).await {
+            Ok(v) => {
+                if v.get("started").and_then(Value::as_bool) == Some(true) {
+                    tracing::info!("auction: 历史验证后台计算已触发（{reason}）");
+                }
+            }
+            Err(e) => tracing::warn!("auction: 触发历史验证后台计算失败（{reason}）：{e}"),
+        }
         return Ok(merged(
             json!({"date": d, "status": "ok", "count": n}),
             &stats,
@@ -631,6 +669,8 @@ mod tests {
     /// 有效时间戳（当日 09:25~09:29）、覆盖率达标 → 落库 + 按日汇总 + 完成标记 + cached。
     #[tokio::test]
     async fn capture_success_path_saves_snapshot_and_marks_day() {
+        let _vg = validation::VALIDATION_LOCK.lock().await;
+        validation::reset_validation_runtime();
         let d = crate::time::today_ymd();
         let ts = format!("{d}092530");
         let tmp = std::env::temp_dir().join(format!(
@@ -697,6 +737,15 @@ mod tests {
             .iter()
             .any(|r| r.get("date").and_then(Value::as_str) == Some(d.as_str())));
         // 成功后再次 capture（非 force）命中当日已采集
+        // 等采集触发的后台验证任务结束，避免临时库清理后仍在运行
+        for _ in 0..200 {
+            let st = validation::validation_job_state();
+            if st["running"] == false && st["status"] != "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        validation::reset_validation_runtime();
         let second = capture(&state, None, false).await.expect("second");
         assert_eq!(second["status"], "cached");
         // 装配当日完整快照
@@ -715,5 +764,122 @@ mod tests {
             Some(v) => std::env::set_var("STOCK_DATABASE_URL", v),
             None => std::env::remove_var("STOCK_DATABASE_URL"),
         }
+    }
+
+    #[tokio::test]
+    async fn validation_http_contract_read_job_and_recompute() {
+        let _vg = validation::VALIDATION_LOCK.lock().await;
+        validation::reset_validation_runtime();
+        let tmp = std::env::temp_dir().join(format!(
+            "oneday-auction-http-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg =
+            crate::config::Config::for_test(&tmp, format!("sqlite://{}/stock.db", tmp.display()));
+        let state = AppState::new(cfg).await.expect("state");
+        state.bootstrap_security().await;
+        let uid = crate::db::fetch_scalar_i64(
+            &state.db,
+            "SELECT id FROM users WHERE role = 'super_admin' LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let token = crate::security::create_session(&state, uid).await.unwrap();
+        let app = crate::app::build_app(state.clone());
+        let call = |method: &str, uri: &str, auth: Option<&str>| {
+            let app = app.clone();
+            let method = method.to_string();
+            let uri = uri.to_string();
+            let auth = auth.map(str::to_string);
+            async move {
+                use tower::ServiceExt;
+                let mut b = axum::http::Request::builder()
+                    .method(method.as_str())
+                    .uri(&uri);
+                if let Some(t) = auth {
+                    b = b.header("Authorization", format!("Bearer {t}"));
+                }
+                let resp = app
+                    .oneshot(b.body(axum::body::Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                (status, body)
+            }
+        };
+        // 未登录 → 401
+        let (status, body) = call("GET", "/api/auction/validation", None).await;
+        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(body["message"], "需要登录");
+
+        // 非法 detail → 422
+        let (status, body) =
+            call("GET", "/api/auction/snapshot?detail=notabool", Some(&token)).await;
+        assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body["message"].as_str().unwrap_or("").contains("detail"));
+
+        // 缺缓存只读返回 ready=false/stale=true，不触发后台任务
+        let (status, body) = call("GET", "/api/auction/validation", Some(&token)).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["code"], 0);
+        assert_eq!(body["data"]["ready"], false);
+        assert_eq!(body["data"]["stale"], true);
+        assert_eq!(body["data"]["job"]["status"], "idle");
+
+        let (status, body) = call("GET", "/api/auction/validation/job", Some(&token)).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["data"]["status"], "idle");
+        assert_eq!(body["data"]["running"], false);
+
+        // 非法 force → 422
+        let (status, body) = call(
+            "POST",
+            "/api/auction/validation/recompute?force=maybe",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body["message"].as_str().unwrap_or("").contains("force"));
+
+        // 手动触发后台重算（空库立即完成）
+        let (status, body) = call(
+            "POST",
+            "/api/auction/validation/recompute?max_dates=120&force=true",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["code"], 0);
+        assert_eq!(body["data"]["started"], true);
+        assert_eq!(body["data"]["running"], true);
+        assert!(body["data"]["task_id"].as_str().unwrap().starts_with("av"));
+        let mut st = validation::validation_job_state();
+        for _ in 0..200 {
+            if st["status"] == "done" || st["status"] == "failed" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            st = validation::validation_job_state();
+        }
+        assert_eq!(st["status"], "done", "{st}");
+        let (status, body) =
+            call("GET", "/api/auction/validation?max_dates=120", Some(&token)).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(body["data"]["ready"], true);
+        assert_eq!(body["data"]["stale"], false);
+        assert_eq!(body["data"]["job"]["status"], "done");
+        validation::reset_validation_runtime();
     }
 }

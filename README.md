@@ -26,8 +26,8 @@ src/
   codes.rs                      北交所（4/8/92、.BJ）排除与代码归一化工具
   cache.rs tasks.rs security.rs Redis 缓存、后台任务池、认证与权限
   extract.rs error.rs response.rs time.rs
-  scheduler.rs                  后台调度器（9 个循环：日更 / 盘前因子 / 热榜 / 代理池 / 回补 /
-                                可转债 / 国家队 / 竞价 / 问财订阅）
+  scheduler.rs                  后台调度器（10 个循环：日更 / 盘前因子 / 热榜 / 代理池 / 回补 /
+                                可转债 / 国家队 / 竞价 / 竞价历史验证 / 问财订阅）
   modules/<module>/             按业务模块垂直切分（watch / fundflow / hot_rank / live / auction /
                                 strategy / data_admin / track / nationaltm / xuanxue / game /
                                 portfolio / diary / report + auth / users / review / system）
@@ -93,7 +93,7 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 
 ## 后台调度
 
-`src/scheduler.rs` 以 tokio 任务复刻原 `app/scheduler.py` 的 9 个后台循环（单实例语义）：
+`src/scheduler.rs` 以 tokio 任务复刻原 `app/scheduler.py` 的 10 个后台循环（单实例语义）：
 
 1. **日更**：交易日 15:25（北京时间）执行涨停/炸板/跌停池、成交额、快照、资金流、涨停跟踪、组合刷新、日线增量、选股收益统计、健康检查；自动价格迁移运行中暂缓不消耗重试；失败 15 分钟重试最多 3 次（按 `fetch:daily` meta 决定完整重跑或只补秒级步骤）。
 2. **盘前因子刷新**：交易日 9:15 后刷新自选 / 跟踪非终态 / 活跃组合 / 最近涨停炸板池标的的复权因子，每个自然日只判定一次。
@@ -103,7 +103,8 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 6. **可转债补扫**：01:00 后对最近收盘交易日重扫。
 7. **国家队增量同步**：02:00–02:05 每日一次；价格口径迁移运行中或未切到 `raw` 时暂缓且不写完成标记。
 8. **集合竞价快照**：交易日 09:26–09:29 每 20 秒采集。
-9. **问财策略订阅**：工作日 15:40–23:55 每 5 分钟检查到期的启用订阅。
+9. **竞价历史验证**：每 5 分钟巡检，价格口径迁移完成且为 `raw` 时按数据签名过期自动触发后台重算；采集成功与日更完成后也会触发（单飞、持久化缓存、失败冷却 10 分钟）。
+10. **问财策略订阅**：工作日 15:40–23:55 每 5 分钟检查到期的启用订阅。
 
 启动时还会执行：容器时区校验日志、安全会话过期清理、无条件清理涨停跟踪死票、备份临时目录清空、国家队 mock 样品清理（按配置）、存量价格口径自动迁移、后台调度器启动。
 
@@ -113,6 +114,7 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 - 存量脏数据不会在启动时自动删除，由超级管理员在「数据管理 → 本地状态 → 清理北交所」手动触发：
   - `POST /api/data/bj-purge?dry_run=true|false`：提交清理任务（迁移进行中返回 409；已有任务运行返回现有 `task_id`）。
   - `GET /api/data/bj-purge/{task_id}`：轮询任务状态与删除统计。
+- 集合竞价快照默认按前端表格字段白名单裁剪（`detail=true` 返回全量，Redis 日缓存保留全量）；历史验证改为后台预计算并持久化到 `call_auction_validation_cache`，`GET /api/auction/validation` 只读缓存（返回 `ready/stale/job`），`GET /api/auction/validation/job` 轮询进度，`POST /api/auction/validation/recompute` 强制重算。
   - 清理内容：28 张代码表 + `track_pool/track_daily` + `watchlist/watchlist_group_item`（联动明细、重建竞价日汇总与日线年汇总、清 `api`/`bf` 缓存前缀、写 `bj_purged_v1/bj_purged_at` meta），支持 dry-run 预览与幂等重跑。
 
 ## 命令行工具（运维/排障）

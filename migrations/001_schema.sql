@@ -750,6 +750,15 @@ CREATE TABLE IF NOT EXISTS call_auction_daily_stat (
 	PRIMARY KEY (date)
 );
 
+CREATE TABLE IF NOT EXISTS call_auction_validation_cache (
+	max_dates INTEGER NOT NULL,
+	engine_version INTEGER NOT NULL DEFAULT 1,
+	computed_at VARCHAR(64) NOT NULL,
+	data_sig VARCHAR(160),
+	payload TEXT NOT NULL,
+	PRIMARY KEY (max_dates)
+);
+
 CREATE TABLE IF NOT EXISTS adj_factor (
 	code VARCHAR(64) NOT NULL,
 	date VARCHAR(8) NOT NULL,

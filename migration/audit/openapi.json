@@ -9930,7 +9930,7 @@
           "auction"
         ],
         "summary": "Snapshot",
-        "description": "当日竞价快照 + 上一交易日环比 + 过去 5 日均量对比。",
+        "description": "当日竞价快照 + 上一交易日环比 + 过去 5 日均量对比。\n\n默认只返回表格需要的字段（``TABLE_ITEM_FIELDS``，见 ``auction.py``）；\n``detail=true`` 返回全量字段（调试/其他调用方）。",
         "operationId": "snapshot_api_auction_snapshot_get",
         "parameters": [
           {
@@ -9971,6 +9971,16 @@
               "type": "string",
               "default": "desc",
               "title": "Order"
+            }
+          },
+          {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Detail"
             }
           },
           {
@@ -10124,7 +10134,7 @@
           "auction"
         ],
         "summary": "Validation",
-        "description": "历史 AQS v2 得分 vs T+1 可成交收益验证（小样本会给出口径与样本不足提示）。",
+        "description": "历史 AQS v2 得分 vs T+1 可成交收益验证（只读后台预计算并持久化的结果）。\n\n不在请求内同步重算：结果由每日采集后/收盘日更后/定时巡检后台任务生成，\n未生成时返回 ``ready=false`` 与任务进度；手动强制重算走 POST recompute。",
         "operationId": "validation_api_auction_validation_get",
         "parameters": [
           {
@@ -10135,6 +10145,122 @@
               "type": "integer",
               "default": 120,
               "title": "Max Dates"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auction/validation/job": {
+      "get": {
+        "tags": [
+          "auction"
+        ],
+        "summary": "Validation Job",
+        "description": "后台历史验证任务进度（供弹窗轮询；完成后 GET /validation 读新结果）。",
+        "operationId": "validation_job_api_auction_validation_job_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auction/validation/recompute": {
+      "post": {
+        "tags": [
+          "auction"
+        ],
+        "summary": "Validation Recompute",
+        "description": "手动触发历史验证后台重算（异步单飞，立即返回任务状态）。\n\n``force=true`` 跳过「结果已是最新」检查强制重算；已有任务运行中时复用当前\n任务，避免重复消耗 CPU/DB。进度轮询 GET /api/auction/validation/job。",
+        "operationId": "validation_recompute_api_auction_validation_recompute_post",
+        "parameters": [
+          {
+            "name": "max_dates",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 120,
+              "title": "Max Dates"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Force"
             }
           },
           {

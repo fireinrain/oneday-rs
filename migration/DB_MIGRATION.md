@@ -30,7 +30,7 @@
 
 ## 测试证据
 - 单测 `db::tests::legacy_schema_auto_migrates_without_data_loss`：旧表补 `diary.profit_pct`、删 `track_pool.archived` 与旧索引、删 `signals` 表、补建 `idx_daily_kline_date`、原数据保留、二次执行幂等。
-- 真实容器：MySQL 8 / PostgreSQL 17 启动自动建 54 表并写入 `schema_version=2`；逻辑备份 zip 恢复后 54 表、用户与 meta 数据完整。
+- 真实容器：MySQL 8 / PostgreSQL 17 启动自动建 55 表并写入 `schema_version=2`；逻辑备份 zip 恢复后 55 表、用户与 meta 数据完整。
 
 
 ## 存量库/跨库命令行工具（对齐 Python scripts）

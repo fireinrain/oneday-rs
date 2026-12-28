@@ -1,10 +1,12 @@
 # auction 模块迁移记录（集合竞价）
 
-## 覆盖 API（5 条）
-- `GET /api/auction/snapshot?date=&sort=gap_pct&limit=300&order=desc`（data:read，@cached 60s，ns `api:auction`）
+## 覆盖 API（7 条）
+- `GET /api/auction/snapshot?date=&sort=gap_pct&limit=300&order=desc&detail=false`（data:read，@cached 60s，ns `api:auction`；默认按 `TABLE_ITEM_FIELDS` 白名单裁剪，`detail=true` 全量）
 - `GET /api/auction/dates`（data:read，@cached 300s）
 - `GET /api/auction/history?limit=120`（data:read，@cached 300s）
-- `GET /api/auction/validation?max_dates=120`（data:read，@cached 300s）
+- `GET /api/auction/validation?max_dates=120`（data:read；只读 `call_auction_validation_cache` 持久化结果，返回 `ready/computed_at/stale/job`，不现场计算）
+- `GET /api/auction/validation/job`（data:read；后台验证任务 id/status/running/phase/done/total/progress/max_dates/reason/started_at/finished_at/error/computed_at）
+- `POST /api/auction/validation/recompute?max_dates=120&force=true`（data:write；异步单飞启动后台验证）
 - `POST /api/auction/capture?date=&force=false`（data:write）
 
 ## 代码结构（`src/modules/auction/`）
@@ -12,20 +14,21 @@
 - `store.rs`：call_auction_snapshot / call_auction_daily_stat 读写、按日 GROUP BY 回补、120 天清理，以及 get_kline_dates / get_kline_series_many / stock_industry 批量查询。
 - `upstream.rs`：腾讯全市场竞价报价（400/批、8 并发、重试与失败批记录）+ 东财 F10 自由流通股本（分页上限 12、按 code 取最新）。
 - `snapshot.rs`：`_assemble_items`（环比、量比、5 日均量、板块/行业中位数、超额收益、AQS 批量）+ `_snapshot_all`（质量 meta、市场环境、按日缓存 23h30m）+ 排序截断。
-- `validation.rs`：T 收盘入场 / T+1 收盘出场、统一成本（0.302% 往返）、剔除不可交易/一字板/缺日线，输出按日 IC、分位组合、候选表现。
+- `validation.rs`：`compute_validation`（T 收盘入场 / T+1 收盘出场、统一成本 0.302% 往返、剔除不可交易/一字板/缺日线，输出按日 IC、分位组合、候选表现，逐日读取快照并用 `call_auction_codes_for_dates` 过滤北交所）；持久化读取 `validation`、数据签名 `validation_data_sig`（v2:日期数:首日:末日:末日行数:日线最新）、后台任务 `start_validation_job`/`schedule_validation_job`/`validation_job_state`（单飞、fresh、cooldown 600s、失败保留旧缓存、task_id `av`+北京时间）。
 - 采集 `capture`：行情时间戳窗口、覆盖率 97% 门禁、退避重试（30s×attempt，最多 4 次）、meta 质量记录、缓存前缀失效（`api:auction` 与 `auction:day:<date>`）、自由流通市值换算。
 
 ## 缓存
 见上表；另 `auction:day:<date>` 完整结果缓存 23h30m（Redis），与源一致。
 
 ## 调度/集成导出
-- `auction::scheduled_capture(state) -> AppResult<Value>`：09:26~09:29 每 20s（交易日、meta 未完成时）。
+- `auction::scheduled_capture(state) -> AppResult<Value>`：09:26~09:29 每 20s（交易日、meta 未完成时）。采集成功（`ok`）后触发 `schedule_validation_job(reason=capture:<date>)`。
+- `scheduler::trigger_auction_validation`：日更 `done` 后触发 reason=`daily`；每 300s 的竞价验证巡检循环在迁移未运行且 `kline_price_mode == raw` 时触发 reason=`scheduler`。
 - `auction::scheduled_prune(state) -> AppResult<u64>`：热榜循环内每日一次清理（120 天）。
 - `auction::prune_once(state, d)`、`capture(state, date, force)`、`day_snapshot(state, d)`、`snapshot_all(state, d)`。
 - `src/scheduler.rs` 已接入：竞价采集循环、竞价每日清理、可转债凌晨补扫（01:00，每交易日最多 3 次，命中 0 日视为失败）。
 
 ## 数据库
-`migrations/001_schema.sql` 追加了源运行期建表 `call_auction_daily_stat`（date/count/avg_gap/gap_up/gap_down/total_amount/total_vol，date 主键）。
+`migrations/001_schema*.sql` 追加源运行期建表 `call_auction_daily_stat`（date/count/avg_gap/gap_up/gap_down/total_amount/total_vol，date 主键）与 `call_auction_validation_cache`（max_dates 主键/engine_version/computed_at/data_sig/payload）。三方言 schema 总表数 55。
 
 ## 测试
 - `cargo test auction`：19 个单元测试通过（窗口过滤、覆盖率、历史日、排序沉底、按日汇总、分段打分、涨跌停价、历史特征只用过去 K 线、AQS 固定分母/标记、批量分位、Spearman、验证汇总、成本后收益、上游字段解析）。
@@ -84,3 +87,12 @@
 
 ## 2026-12-28 最新 Python `bd971dc0` 对齐
 - 快照特征与验证改用 `get_klines_many_adjust` 读取带 `raw_*`/`ref_close` 的 qfq 序列，涨跌停锁判定使用 raw bar 与 Python fallback 链；采集/读路径/存储过滤北交所。
+
+
+## 2026-12-28 `5abeefe7` 对齐（快照字段裁剪 + 历史验证后台持久化）
+- 快照白名单：`snapshot.rs::TABLE_ITEM_FIELDS`（50 字段）与 `table_item` 按白名单投影且缺键不补 null；`snapshot(..., detail)` 在排序/截断后按 `detail` 决定是否投影；Redis 日缓存仍保存全量。单测 `table_item_projects_whitelist_without_filling_missing`、`snapshot_projection_detail_sort_and_limit`。
+- 验证缓存：`store.rs` 新增 `call_auction_codes_for_dates`（DISTINCT 过滤北交所）、`call_auction_count_by_date`、`get_call_auction_validation`、`save_call_auction_validation`；`validation.rs` 新增 `compute_validation`（逐日取快照，内存不预载全量）、持久化读取、后台任务（单飞/fresh/cooldown/force/失败保留旧缓存/进度回调/清理标记）。
+- 路由：移除 `/api/auction/validation` 的 300s 响应缓存；新增 `GET /api/auction/validation/job`、`POST /api/auction/validation/recompute`；`/snapshot` 支持 `detail`（严格 bool 422）。
+- 调度：采集成功/日更 done/300s 巡检触发后台验证；新增第 10 个调度循环（`auction_validation_loop`）。
+- 前端：同步 `web/vite-app/src/api/index.ts` 与 `src/components/AuctionValidationModal.vue`，同步最新 `dist`（含后台预计算轮询/强制重算 UI）。
+- 测试：`cargo test auction` 26 个通过（新增白名单投影/裁剪排序截断/持久化读取与 stale 签名/小样本计算过滤北交所与进度/后台任务单飞 fresh cooldown/HTTP 契约 401、detail 422、force 422、ready/job/recompute 流程）；`cargo test` 全量见提交记录。
