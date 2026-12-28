@@ -123,7 +123,11 @@ async fn universe_from_clist(state: &AppState) -> Result<Vec<Cb>, String> {
         for x in &diff {
             let code = str_of(x.get("f12"));
             let stock = str_of(x.get("f232"));
-            if code.is_empty() || stock.is_empty() {
+            if code.is_empty()
+                || stock.is_empty()
+                || crate::codes::is_bj_code(&code)
+                || crate::codes::is_bj_code(&stock)
+            {
                 continue;
             }
             out.push(Cb {
@@ -200,6 +204,9 @@ async fn universe_from_datacenter(state: &AppState) -> Result<Vec<Cb>, String> {
             let price = f64_of(x.get("CURRENT_BOND_PRICE"));
             // 源过滤：只留沪深可转债（11/12 开头）、有正股代码、已上市、有正报价
             if !(code.starts_with("11") || code.starts_with("12")) || stock.is_empty() {
+                continue;
+            }
+            if crate::codes::is_bj_code(&code) || crate::codes::is_bj_code(&stock) {
                 continue;
             }
             if matches!(listed.as_str(), "" | "nat" | "nan" | "none") {

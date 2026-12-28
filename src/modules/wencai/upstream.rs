@@ -52,17 +52,50 @@ fn env_str(k: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+#[derive(Clone)]
+pub struct WencaiSettings {
+    pub cookie: String,
+    pub proxy_url: String,
+    pub timeout_sec: u64,
+    pub min_interval_ms: i64,
+    pub max_retries: i64,
+}
+static SETTINGS: OnceLock<WencaiSettings> = OnceLock::new();
+
+pub fn init_settings(s: WencaiSettings) {
+    let _ = SETTINGS.set(s);
+}
+
+fn settings() -> WencaiSettings {
+    SETTINGS.get().cloned().unwrap_or(WencaiSettings {
+        cookie: String::new(),
+        proxy_url: String::new(),
+        timeout_sec: 25,
+        min_interval_ms: 500,
+        max_retries: 1,
+    })
+}
+
+fn cfg_or_env(env_key: &str, configured: &str) -> String {
+    std::env::var(env_key)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| configured.to_string())
+}
+
 fn timeout_sec() -> u64 {
-    env_str("WENCAI_TIMEOUT_SEC", "25")
+    let s = settings();
+    cfg_or_env("WENCAI_TIMEOUT_SEC", &s.timeout_sec.to_string())
         .parse()
-        .unwrap_or(25)
+        .unwrap_or(s.timeout_sec)
         .max(1)
 }
 
 fn max_retries() -> i64 {
-    env_str("WENCAI_MAX_RETRIES", "1")
+    let s = settings();
+    cfg_or_env("WENCAI_MAX_RETRIES", &s.max_retries.to_string())
         .parse::<i64>()
-        .unwrap_or(1)
+        .unwrap_or(s.max_retries)
         .max(0)
 }
 
@@ -72,9 +105,10 @@ struct Throttle {
 static THROTTLE: OnceLock<Mutex<Throttle>> = OnceLock::new();
 
 async fn throttle() {
-    let ms: i64 = env_str("WENCAI_MIN_INTERVAL_MS", "500")
+    let s = settings();
+    let ms: i64 = cfg_or_env("WENCAI_MIN_INTERVAL_MS", &s.min_interval_ms.to_string())
         .parse()
-        .unwrap_or(500)
+        .unwrap_or(s.min_interval_ms)
         .max(0);
     let interval = Duration::from_millis(ms as u64);
     let wait = {
@@ -99,7 +133,8 @@ static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
 static PROXY_CLIENT: OnceLock<Mutex<Option<(String, reqwest::Client)>>> = OnceLock::new();
 
 fn http_client() -> Result<reqwest::Client, String> {
-    let proxy = env_str("WENCAI_PROXY_URL", "");
+    let s = settings();
+    let proxy = cfg_or_env("WENCAI_PROXY_URL", &s.proxy_url);
     if proxy.is_empty() {
         return reqwest::Client::builder()
             .timeout(Duration::from_secs(timeout_sec()))
@@ -131,7 +166,8 @@ fn now_unix() -> i64 {
 }
 
 async fn ensure_session(client: &reqwest::Client) -> Result<(String, String, i64), String> {
-    let cookie_cfg = env_str("WENCAI_COOKIE", "");
+    let s = settings();
+    let cookie_cfg = cfg_or_env("WENCAI_COOKIE", &s.cookie);
     {
         let m = SESSION.get_or_init(|| Mutex::new(None));
         let g = m.lock().unwrap();

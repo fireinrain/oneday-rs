@@ -344,3 +344,8 @@ noavoid diffs 0         # date=20261008&strategy=ma-break&include_avoid=false（
 
 此外验证：`include_avoid=bad` 在 `/api/pick-perf/signals`、`/api/pick-perf/summary`、
 `/api/pick-perf/rows` 均返回 422；合法请求 `signals` 仍与 Python 0 差异。
+
+
+## 2026-12-28 最新 Python `bd971dc0` 对齐
+- 回测跨除权日 `exit_raw`：T+2 优先 `k2.raw_open`，否则用 `k1.factor/k2.factor` 换算，最后回退 `entry_raw`；`prev_close/gap` 仅用 T 日 hfq close；`sealed_base` 仅 `raw_close or s.price`。
+- `trend_resonance` 第三候选源过滤非 A 股/BJ；`execution.rs` 参考价 fallback 对齐真值语义。

@@ -70,9 +70,21 @@ impl FactorSeries {
             }
             map.insert(ds, *f);
         }
+        // 对齐 Python `normalize_factor_events`：按日期升序后做前缀最大值归一化，
+        // 保证累计后复权因子单调非减（过滤上游偶发噪声导致的回落）。
+        let mut running = 0.0_f64;
+        let mut factors = Vec::with_capacity(map.len());
+        for f in map.values().copied() {
+            if f < running {
+                factors.push(running);
+            } else {
+                running = f;
+                factors.push(f);
+            }
+        }
         Self {
             dates: map.keys().cloned().collect(),
-            factors: map.values().copied().collect(),
+            factors,
         }
     }
 
@@ -213,6 +225,21 @@ mod tests {
         assert_eq!(s.at("20250103"), 2.0);
         assert_eq!(s.at("20260101"), 2.0);
         assert_eq!(s.latest(), 2.0);
+    }
+
+    #[test]
+    fn factor_series_is_monotonic_non_decreasing() {
+        let s = FactorSeries::new(&[
+            ("20250103".into(), 2.0),
+            ("20250104".into(), 1.5),
+            ("20250105".into(), 2.2),
+            ("bad".into(), 9.0),
+            ("20250106".into(), 0.0),
+        ]);
+        assert_eq!(s.at("20250103"), 2.0);
+        assert_eq!(s.at("20250104"), 2.0);
+        assert_eq!(s.at("20250105"), 2.2);
+        assert_eq!(s.at("20250106"), 2.2);
     }
 
     #[test]

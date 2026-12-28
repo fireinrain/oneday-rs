@@ -91,6 +91,9 @@ async fn day_kline(
         let Some(c) = r.get("code").and_then(Value::as_str) else {
             continue;
         };
+        if crate::codes::is_bj_code(c) {
+            continue;
+        }
         let num = |k: &str| r.get(k).and_then(Value::as_f64).unwrap_or(0.0);
         out.entry(d.to_string()).or_default().push((
             c.to_string(),

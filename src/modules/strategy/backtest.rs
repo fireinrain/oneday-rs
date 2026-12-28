@@ -176,13 +176,12 @@ pub async fn run(
             continue;
         };
         let open_px = row_f64(&k1, "open").unwrap_or(0.0);
-        let prev_close: Option<f64> = row_f64(s, "price").filter(|v| *v != 0.0).or_else(|| {
-            by_code
-                .get(&code)
-                .and_then(|m| m.get(&d))
-                .and_then(|r| row_f64(r, "close"))
-                .filter(|v| *v != 0.0)
-        });
+        // 只能用与 k1 同口径（后复权）的 T 日收盘；缺失时 gap=None，不回退原始信号价。
+        let prev_close: Option<f64> = by_code
+            .get(&code)
+            .and_then(|m| m.get(&d))
+            .and_then(|r| row_f64(r, "close"))
+            .filter(|v| *v != 0.0);
 
         let gap: Option<f64> = match prev_close {
             Some(pc) if pc != 0.0 => Some(py_round((open_px / pc - 1.0) * 100.0, 2)),
@@ -251,10 +250,9 @@ pub async fn run(
         let sealed_base: Option<f64> = by_code
             .get(&code)
             .and_then(|m| m.get(&d))
-            .and_then(|r| row_f64(r, "raw_close").or_else(|| row_f64(r, "close")))
+            .and_then(|r| row_f64(r, "raw_close"))
             .filter(|v| *v != 0.0)
-            .or_else(|| s.get("price").and_then(Value::as_f64))
-            .or(prev_close);
+            .or_else(|| s.get("price").and_then(Value::as_f64).filter(|v| *v != 0.0));
         let name = s.get("name").and_then(Value::as_str).unwrap_or("");
         let limit = limit_pct(&code, name);
         let mut raw_k1 = RowMap::new();
@@ -280,8 +278,25 @@ pub async fn run(
             .as_ref()
             .and_then(|dt| by_code.get(&code).and_then(|m| m.get(dt)))
             .cloned();
+        let entry_raw = if buy_on == "open" {
+            row_f64(&k1, "raw_open")
+                .filter(|v| *v != 0.0)
+                .unwrap_or(entry)
+        } else {
+            row_f64(&k1, "raw_close")
+                .filter(|v| *v != 0.0)
+                .unwrap_or(entry)
+        };
+        let same_day_raw = |hfq_px: f64| -> f64 {
+            if entry == 0.0 || entry_raw == 0.0 {
+                hfq_px
+            } else {
+                crate::modules::common::py_round(entry_raw * hfq_px / entry, 3)
+            }
+        };
         let mut exit_reason = "次日卖出".to_string();
         let exit_px: Option<f64>;
+        let exit_raw: Option<f64>;
         let low = row_f64(&k1, "low");
         if buy_on == "open"
             && stop_loss.is_some()
@@ -293,6 +308,8 @@ pub async fn run(
             let stop_px = entry * (1.0 + stop_pct / 100.0);
             let (px, why) = sell_fill_price(&k1, entry, stop_px, stop_loss);
             exit_px = Some(px);
+            // 止损发生在 k1，与 entry 同日，复权/原始价比例一致。
+            exit_raw = Some(same_day_raw(px));
             exit_reason = format!("盘中止损({}%)", py_float_str(stop_pct));
             if why.contains("跳空") || why.contains("一字") {
                 exit_reason = format!("盘中止损({}%)·{}", py_float_str(stop_pct), why);
@@ -303,11 +320,36 @@ pub async fn run(
             .map(|o| o != 0.0)
             .unwrap_or(false)
         {
-            exit_px = k2.as_ref().and_then(|k| row_f64(k, "open"));
+            let px = k2.as_ref().and_then(|k| row_f64(k, "open"));
+            exit_px = px;
+            let px = px.unwrap_or(entry);
+            // 卖出在 k2 日：优先 k2 原始开盘价；缺失时按因子折算
+            // raw = entry_raw * (exit/entry) * F(entry)/F(exit)。
+            exit_raw = match k2.as_ref().and_then(|k| row_f64(k, "raw_open")) {
+                Some(r) => Some(r),
+                None => {
+                    if entry != 0.0 {
+                        let f_entry = row_f64(&k1, "factor").filter(|v| *v != 0.0).unwrap_or(1.0);
+                        let f_exit = k2
+                            .as_ref()
+                            .and_then(|k| row_f64(k, "factor"))
+                            .filter(|v| *v != 0.0)
+                            .unwrap_or(1.0);
+                        Some(crate::modules::common::py_round(
+                            entry_raw * px / entry * f_entry / f_exit,
+                            3,
+                        ))
+                    } else {
+                        None
+                    }
+                }
+            };
         } else if let Some(c) = row_f64(&k1, "close").filter(|v| *v != 0.0) {
             exit_px = Some(c);
+            exit_raw = Some(same_day_raw(c));
         } else {
             exit_px = Some(entry);
+            exit_raw = Some(entry_raw);
         }
         let exit_px = exit_px.unwrap_or(entry);
 
@@ -340,18 +382,11 @@ pub async fn run(
         tr.insert("gap".into(), gap.map(Value::from).unwrap_or(Value::Null));
         tr.insert("entry".into(), Value::from(entry));
         tr.insert("exit".into(), Value::from(exit_px));
-        let entry_raw = if buy_on == "open" {
-            row_f64(&k1, "raw_open").unwrap_or(entry)
-        } else {
-            row_f64(&k1, "raw_close").unwrap_or(entry)
-        };
-        let exit_raw = if entry != 0.0 && entry_raw != 0.0 {
-            crate::modules::common::py_round(entry_raw * exit_px / entry, 3)
-        } else {
-            exit_px
-        };
         tr.insert("entry_raw".into(), Value::from(entry_raw));
-        tr.insert("exit_raw".into(), Value::from(exit_raw));
+        tr.insert(
+            "exit_raw".into(),
+            exit_raw.map(Value::from).unwrap_or(Value::Null),
+        );
         tr.insert("exit_reason".into(), Value::from(exit_reason));
         tr.insert("pnl".into(), Value::from(pnl));
         tr.insert(

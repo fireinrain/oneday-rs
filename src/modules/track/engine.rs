@@ -283,7 +283,7 @@ pub async fn pool_from_limit_up(state: &AppState, date: &str) -> AppResult<i64> 
     let mut added = 0i64;
     for r in &rows {
         let code = str_(r, "code");
-        if code.starts_with("688") || code.starts_with('8') || code.starts_with('4') {
+        if code.starts_with("688") || crate::codes::is_bj_code(code) {
             continue;
         }
         let name = r.get("name").and_then(Value::as_str).unwrap_or("");
@@ -380,6 +380,9 @@ pub async fn catch_up_pool(
 
 /// 手工添加单只票（对齐 `engine.add_manual`）。
 pub async fn add_manual(state: &AppState, code: &str, zt_date: &str) -> AppResult<Option<i64>> {
+    if crate::codes::is_bj_code(code) {
+        return Ok(None);
+    }
     if repo::get_track_by_code_zt(state, code, zt_date)
         .await?
         .is_some()
@@ -432,17 +435,47 @@ async fn refresh_entered(state: &AppState, track: &RowMap) -> AppResult<Value> {
     if entry_price <= 0.0 {
         return Ok(json!({"updated": false}));
     }
-    let mut klines = store::get_kline(&state.db, code, "19000101", "21000101").await?;
+    let entered_at = meta.get("entered_at").and_then(Value::as_str).unwrap_or("");
+    let entered_date: String = if entered_at.is_empty() {
+        String::new()
+    } else {
+        entered_at
+            .chars()
+            .take(10)
+            .collect::<String>()
+            .replace('-', "")
+    };
+    let zt_date = str_(track, "zt_date");
+    let anchor = if !zt_date.is_empty() {
+        zt_date.to_string()
+    } else if !entered_date.is_empty() {
+        entered_date.clone()
+    } else {
+        String::new()
+    };
+    let anchor_ref = anchor.as_str();
+    let mut klines = store::get_kline_adjust(
+        &state.db,
+        code,
+        "19000101",
+        "21000101",
+        "qfq",
+        if anchor.is_empty() {
+            None
+        } else {
+            Some(anchor.as_str())
+        },
+    )
+    .await?;
     if klines.is_empty() {
         return Ok(json!({"updated": false}));
     }
     klines.sort_by(|a, b| str_(a, "date").cmp(str_(b, "date")));
-    let entered_at = meta.get("entered_at").and_then(Value::as_str).unwrap_or("");
-    let entered_date: String = entered_at
-        .chars()
-        .take(10)
-        .collect::<String>()
-        .replace('-', "");
+    let anchor_f = if anchor.is_empty() {
+        1.0
+    } else {
+        store::adj_factor_on(&state.db, code, anchor_ref).await?
+    };
     let today = time::today_ymd();
     let mut peak = nz(meta.get("peak_price").and_then(Value::as_f64), entry_price);
     let mut trailing_active = meta
@@ -469,6 +502,12 @@ async fn refresh_entered(state: &AppState, track: &RowMap) -> AppResult<Value> {
         }
         if lo <= entry_stop {
             meta.insert("exit_price".into(), json!(entry_stop));
+            meta.insert(
+                "exit_raw".into(),
+                qfq_to_raw(anchor_f, Some(k), entry_stop)
+                    .map(Value::from)
+                    .unwrap_or(Value::Null),
+            );
             meta.insert("exit_type".into(), Value::from("stop_loss"));
             repo::update_track_pool(
                 state,
@@ -487,6 +526,12 @@ async fn refresh_entered(state: &AppState, track: &RowMap) -> AppResult<Value> {
         let target = entry_price + risk * TAKE_PROFIT_RATIO;
         if h >= target {
             meta.insert("exit_price".into(), json!(target));
+            meta.insert(
+                "exit_raw".into(),
+                qfq_to_raw(anchor_f, Some(k), target)
+                    .map(Value::from)
+                    .unwrap_or(Value::Null),
+            );
             meta.insert("exit_type".into(), Value::from("take_profit"));
             repo::update_track_pool(
                 state,
@@ -505,6 +550,12 @@ async fn refresh_entered(state: &AppState, track: &RowMap) -> AppResult<Value> {
             let trailing_stop = peak * (1.0 - TRAILING_STOP_STEP);
             if c < trailing_stop {
                 meta.insert("exit_price".into(), json!(py_round(c, 3)));
+                let raw_close = opt_num(k, "raw_close").filter(|v| *v != 0.0);
+                let exit_raw = raw_close.or_else(|| qfq_to_raw(anchor_f, Some(k), c));
+                meta.insert(
+                    "exit_raw".into(),
+                    exit_raw.map(Value::from).unwrap_or(Value::Null),
+                );
                 meta.insert("exit_type".into(), Value::from("trailing_stop"));
                 repo::update_track_pool(
                     state,
@@ -780,13 +831,15 @@ fn detect_entry(
     candidates.into_iter().next()
 }
 
-fn qfq_to_raw(state_anchor: f64, krow: Option<&RowMap>, level: f64) -> Option<f64> {
-    let k = krow?;
-    let factor = opt_num(k, "factor")?;
-    if factor == 0.0 {
+fn qfq_to_raw(anchor_f: f64, krow: Option<&RowMap>, level: f64) -> Option<f64> {
+    let factor = krow
+        .and_then(|k| opt_num(k, "factor"))
+        .filter(|v| *v != 0.0)
+        .unwrap_or(1.0);
+    if anchor_f == 0.0 || factor <= 0.0 {
         return Some(py_round(level, 2));
     }
-    Some(py_round(level * state_anchor / factor, 2))
+    Some(py_round(level * anchor_f / factor, 2))
 }
 
 async fn refresh_one(
@@ -1066,7 +1119,7 @@ pub async fn refresh_all(state: &AppState, lookback: i64) -> AppResult<Value> {
             matches!(
                 str_(t, "status"),
                 "watching" | "pulling_back" | "ready" | "entered"
-            )
+            ) && !crate::codes::is_bj_code(str_(t, "code"))
         })
         .collect();
     if active.is_empty() {

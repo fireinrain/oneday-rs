@@ -31,6 +31,120 @@ const dlEta = ref(-1)   // 秒，-1 表示还没测出速度
 let backupPollTimer: ReturnType<typeof setInterval> | null = null
 
 const backupBusy = computed(() => backupPhase.value !== 'idle')
+
+// ---- 清理北交所存量（手工触发，先 dry-run 预览行数再确认删除） ----
+type BjPhase = 'idle' | 'previewing' | 'preview' | 'running'
+const bjPhase = ref<BjPhase>('idle')
+const bjMsg = ref('')
+const bjPreview = ref<{ deleted: number; tables: Record<string, number> } | null>(null)
+const bjResult = ref<{
+  deleted: number
+  tables: Record<string, number>
+  rebuilt_call_auction_days: number
+  rebuilt_kline_year: boolean
+  cache_cleared: number
+} | null>(null)
+const bjTaskId = ref<string | null>(null)
+let bjPollTimer: ReturnType<typeof setInterval> | null = null
+const bjBusy = computed(() => bjPhase.value !== 'idle')
+
+function stopBjPoll() {
+  if (bjPollTimer) { clearInterval(bjPollTimer); bjPollTimer = null }
+}
+
+function bjTableText(tables: Record<string, number> | null | undefined): string {
+  if (!tables) return ''
+  return Object.entries(tables)
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `${k} ${n} 行`)
+    .join('、')
+}
+
+function pollBjTask(tid: string, dryRun: boolean) {
+  stopBjPoll()
+  bjPollTimer = setInterval(async () => {
+    try {
+      const s = await api.bjPurgePoll(tid)
+      if (!s.finished) return
+      stopBjPoll()
+      bjTaskId.value = null
+      if (s.status === 'failed' || s.error) {
+        bjMsg.value = `清理失败：${s.error || '未知错误'}`
+        bjPhase.value = 'idle'
+        return
+      }
+      const tables = s.tables || {}
+      if (dryRun) {
+        const deleted = s.deleted || 0
+        if (!deleted) {
+          bjPreview.value = null
+          bjMsg.value = '库里没有北交所存量数据，无需清理'
+          bjPhase.value = 'idle'
+        } else {
+          bjPreview.value = { deleted, tables }
+          bjMsg.value = ''
+          bjPhase.value = 'preview'
+        }
+      } else {
+        const deleted = s.deleted || 0
+        bjResult.value = {
+          deleted,
+          tables,
+          rebuilt_call_auction_days: s.rebuilt_call_auction_days || 0,
+          rebuilt_kline_year: !!s.rebuilt_kline_year,
+          cache_cleared: s.cache_cleared || 0,
+        }
+        bjPreview.value = null
+        bjMsg.value = deleted ? `已清理北交所存量 ${deleted} 行` : '没有可清理的北交所数据'
+        bjPhase.value = 'idle'
+        loadStatus()
+      }
+    } catch (e: any) {
+      stopBjPoll()
+      bjTaskId.value = null
+      bjPhase.value = 'idle'
+      bjMsg.value = '查询清理进度失败：' + (e?.response?.data?.detail || e?.message || '请刷新页面确认')
+    }
+  }, 800)
+}
+
+async function bjStartPreview() {
+  if (bjBusy.value || backupBusy.value) return
+  bjMsg.value = ''
+  bjPreview.value = null
+  bjResult.value = null
+  bjPhase.value = 'previewing'
+  try {
+    const r = await api.bjPurgeStart(true)
+    bjTaskId.value = r.task_id
+    pollBjTask(r.task_id, true)
+  } catch (e: any) {
+    bjPhase.value = 'idle'
+    bjMsg.value = '统计失败：' + (e?.response?.data?.message || e?.message || '请重试')
+  }
+}
+
+async function bjConfirmPurge() {
+  if (bjPhase.value !== 'preview') return
+  bjPhase.value = 'running'
+  bjMsg.value = ''
+  try {
+    const r = await api.bjPurgeStart(false)
+    bjTaskId.value = r.task_id
+    pollBjTask(r.task_id, false)
+  } catch (e: any) {
+    bjPhase.value = 'preview'
+    bjMsg.value = '清理失败：' + (e?.response?.data?.message || e?.message || '请重试')
+  }
+}
+
+function bjCancelPreview() {
+  if (bjPhase.value !== 'preview') return
+  bjPreview.value = null
+  bjPhase.value = 'idle'
+  bjMsg.value = ''
+}
 const dlPercent = computed(() => {
   if (!dlTotal.value) return 0
   return Math.min(100, (dlLoaded.value / dlTotal.value) * 100)
@@ -409,6 +523,7 @@ onUnmounted(() => {
   stopBfPoll()
   stopDailyPoll()
   stopBackupPoll()
+  stopBjPoll()
 })
 
 function stopPoll() {
@@ -667,9 +782,22 @@ const dbSizeNote = computed(() => {
     <div class="panel mb16">
       <div class="dm-panel-head">
         <h3>本地状态</h3>
-        <button v-if="isSuperAdmin" class="ghost" :disabled="backupBusy" @click="backupDatabase">
-          {{ backupPhase === 'packing' ? '备份中…' : backupPhase === 'downloading' ? '下载中…' : '数据备份' }}
-        </button>
+        <div style="display: flex; gap: 8px; align-items: center">
+          <button v-if="isSuperAdmin" class="ghost" :disabled="backupBusy || bjBusy" @click="backupDatabase">
+            {{ backupPhase === 'packing' ? '备份中…' : backupPhase === 'downloading' ? '下载中…' : '数据备份' }}
+          </button>
+          <button
+            v-if="isSuperAdmin"
+            class="ghost"
+            style="color: var(--up, #f05654)"
+            title="统计并物理删除库内北交所（4/8/92，含 .BJ）存量数据，删除前会先预览行数"
+            :disabled="bjBusy || backupBusy"
+            @click="bjStartPreview"
+          >
+            <span v-if="bjPhase === 'previewing' || bjPhase === 'running'" class="spin" />
+            {{ bjPhase === 'previewing' ? '统计中…' : bjPhase === 'running' ? '清理中…' : '清理北交所' }}
+          </button>
+        </div>
       </div>
 
       <!-- 打包阶段：服务端打包（SQLite 快照 / MySQL·PostgreSQL 逻辑导出）+ 压缩，进度来自轮询 -->
@@ -709,6 +837,40 @@ const dbSizeNote = computed(() => {
       </div>
 
       <div v-if="backupMsg" :class="backupMsg.includes('失败') ? 'up' : 'accent'" style="font-size:12px; margin-bottom:8px">{{ backupMsg }}</div>
+
+      <!-- 清理北交所：先 dry-run 统计 → 列出各表行数并二次确认 → 删除 + 重算派生汇总 -->
+      <div v-if="bjPhase === 'previewing'" class="mt12 muted" style="font-size:12px">
+        正在统计库内北交所存量（4/8/92 代码，含 .BJ），不会修改数据…
+      </div>
+      <div v-else-if="bjPhase === 'running'" class="mt12 muted" style="font-size:12px">
+        正在删除北交所存量并重算竞价/日线派生汇总，期间会短暂锁库，请稍候…
+      </div>
+      <div
+        v-else-if="bjPhase === 'preview' && bjPreview"
+        class="mt12"
+        style="font-size:12px; padding: 10px 12px; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; background: var(--muted-bg, #fafafa)"
+      >
+        <div><b>将删除北交所存量 {{ bjPreview.deleted }} 行</b>（4/8/92 开头，含 .BJ）：</div>
+        <div class="muted" style="margin-top: 4px; line-height: 1.6; word-break: break-all">{{ bjTableText(bjPreview.tables) }}</div>
+        <div class="muted" style="margin-top: 6px">
+          删除范围覆盖日线、复权因子、涨停池、竞价、热榜、跟踪池、自选、组合持仓/交易、国家队等表；
+          自选与跟踪的历史记录会一并删除且不可恢复。建议先点「数据备份」，并避开 15:25 日更时段。
+        </div>
+        <div style="display: flex; gap: 8px; margin-top: 8px">
+          <button style="color: var(--up, #f05654)" @click="bjConfirmPurge">确认清理</button>
+          <button class="ghost" @click="bjCancelPreview">取消</button>
+        </div>
+      </div>
+      <div v-if="bjPhase === 'idle' && bjResult" class="mt12" style="font-size:12px">
+        <div class="accent">
+          清理完成：共删除 {{ bjResult.deleted }} 行
+          <span v-if="bjResult.rebuilt_call_auction_days">，重算 {{ bjResult.rebuilt_call_auction_days }} 天竞价日汇总</span>
+          <span v-if="bjResult.rebuilt_kline_year">，重算日线按年统计</span>
+          <span v-if="bjResult.cache_cleared">，清理缓存 {{ bjResult.cache_cleared }} 个 key</span>
+        </div>
+        <div v-if="bjResult.deleted" class="muted" style="margin-top: 2px; line-height: 1.6; word-break: break-all">{{ bjTableText(bjResult.tables) }}</div>
+      </div>
+      <div v-if="bjMsg" :class="bjMsg.includes('失败') ? 'up' : 'accent'" style="font-size:12px; margin-bottom:8px">{{ bjMsg }}</div>
       <div v-if="!status" class="empty">加载中…</div>
       <template v-else>
         <div class="metric-row">

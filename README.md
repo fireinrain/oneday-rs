@@ -23,9 +23,11 @@ src/
   web.rs                         内嵌前端静态资源服务（build.rs 打包 web/vite-app/dist）
   config.rs state.rs            配置与共享 AppState
   db.rs store.rs                多方言数据库访问层（SQLite/MySQL/PostgreSQL）与共享数据访问函数
+  codes.rs                      北交所（4/8/92、.BJ）排除与代码归一化工具
   cache.rs tasks.rs security.rs Redis 缓存、后台任务池、认证与权限
   extract.rs error.rs response.rs time.rs
-  scheduler.rs                  后台调度器（日更 / 热榜 / 代理池 / 回补 / 可转债 / 国家队 / 竞价）
+  scheduler.rs                  后台调度器（9 个循环：日更 / 盘前因子 / 热榜 / 代理池 / 回补 /
+                                可转债 / 国家队 / 竞价 / 问财订阅）
   modules/<module>/             按业务模块垂直切分（watch / fundflow / hot_rank / live / auction /
                                 strategy / data_admin / track / nationaltm / xuanxue / game /
                                 portfolio / diary / report + auth / users / review / system）
@@ -74,7 +76,11 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 | `LOGIN_MAX_FAILS` / `LOGIN_IP_MAX_FAILS` / `LOGIN_WINDOW_SEC` | 登录失败限流阈值/窗口秒数 | `5` / `20` / `900` |
 | `THS_SESSION_DIR` / `THS_USERNAME` / `THS_PASSWORD` / `THS_LIMIT_CODES` | 同花顺会话配置 | 空 |
 | `NATIONALTM_MOCK` | 国家队数据 Mock 模式 | `false` |
-| `GITHUB_TOKEN` / `STOCK_REPORT_REPO` | 报告仓库拉取 | — |
+| `GITHUB_TOKEN` | 日报仓库拉取 Token（私有库需 repo 权限） | 空 |
+| `STOCK_REPORT_REPO` / `GITHUB_REPO` | 日报仓库（`owner/repo`，`GITHUB_REPO` 优先） | `fireinrain/fight-for-stock` |
+| `GITHUB_BRANCH` | 日报仓库分支 | `master` |
+| `TASKS_WORKERS` / `TASKS_QUEUE_SIZE` / `TASKS_TIMEOUT_SEC` / `TASKS_SHUTDOWN_GRACE_SEC` / `TASKS_RESULT_TTL_SEC` / `TASKS_MAX_RETAINED` | 后台任务池参数（覆盖 `[tasks]`） | 4 / 64 / 7200 / 5 / 7200 / 1000 |
+| `WENCAI_COOKIE` / `WENCAI_PROXY_URL` / `WENCAI_TIMEOUT_SEC` / `WENCAI_MIN_INTERVAL_MS` / `WENCAI_MAX_RETRIES` | 问财上游配置（覆盖 `[wencai]`，Cookie 属敏感凭证请勿提交） | 空 / 空 / 25 / 500 / 1 |
 | `RUST_LOG` | 日志过滤 | `info,tower_http=warn,sqlx=warn` |
 
 启动日志只输出脱敏配置摘要，不打印 token / 密码。
@@ -87,17 +93,27 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 
 ## 后台调度
 
-`src/scheduler.rs` 以 tokio 任务复刻原 `app/scheduler.py` 的 7 个后台循环（单实例语义）：
+`src/scheduler.rs` 以 tokio 任务复刻原 `app/scheduler.py` 的 9 个后台循环（单实例语义）：
 
-1. **日更**：交易日 15:25（北京时间）执行涨停/炸板/跌停池、成交额、快照、资金流、涨停跟踪、组合刷新、日线增量、选股收益统计、健康检查；失败 15 分钟重试最多 3 次（只补秒级步骤）。
-2. **热榜快照**：09:55–22:30 每 25 分钟采集，按自然日清理过期快照与竞价快照。
-3. **代理池**：每 30 分钟检查，超过 6 小时刷新 socks5 节点。
-4. **K 线按年回补**：每 5 秒轮询 meta 开关 `history_backfill`。
-5. **可转债补扫**：01:00 后对最近收盘交易日重扫。
-6. **国家队增量同步**：02:00–02:05 每日一次。
-7. **集合竞价快照**：交易日 09:26–09:29 每 20 秒采集。
+1. **日更**：交易日 15:25（北京时间）执行涨停/炸板/跌停池、成交额、快照、资金流、涨停跟踪、组合刷新、日线增量、选股收益统计、健康检查；自动价格迁移运行中暂缓不消耗重试；失败 15 分钟重试最多 3 次（按 `fetch:daily` meta 决定完整重跑或只补秒级步骤）。
+2. **盘前因子刷新**：交易日 9:15 后刷新自选 / 跟踪非终态 / 活跃组合 / 最近涨停炸板池标的的复权因子，每个自然日只判定一次。
+3. **热榜快照**：09:55–22:30 每 25 分钟采集，按自然日清理过期热榜快照与竞价快照。
+4. **代理池**：每 30 分钟检查，超过 6 小时刷新 socks5 节点。
+5. **K 线按年回补**：每 5 秒轮询 meta 开关 `history_backfill`，回补前补齐缺失年份交易日历。
+6. **可转债补扫**：01:00 后对最近收盘交易日重扫。
+7. **国家队增量同步**：02:00–02:05 每日一次；价格口径迁移运行中或未切到 `raw` 时暂缓且不写完成标记。
+8. **集合竞价快照**：交易日 09:26–09:29 每 20 秒采集。
+9. **问财策略订阅**：工作日 15:40–23:55 每 5 分钟检查到期的启用订阅。
 
-启动时还会执行：安全会话过期清理、过期清理/支撑位存量迁移（track）、备份临时目录清空、国家队 mock 样品清理（按配置）。
+启动时还会执行：容器时区校验日志、安全会话过期清理、无条件清理涨停跟踪死票、备份临时目录清空、国家队 mock 样品清理（按配置）、存量价格口径自动迁移、后台调度器启动。
+
+## 北交所硬性排除与存量清理
+
+- 系统不处理北交所（代码 `4/8/92` 开头或 `.BJ`）股票：抓取、落库、读路径、策略/回测/竞价/国家队/问财结果与前端路由均统一排除（`src/codes.rs`）。
+- 存量脏数据不会在启动时自动删除，由超级管理员在「数据管理 → 本地状态 → 清理北交所」手动触发：
+  - `POST /api/data/bj-purge?dry_run=true|false`：提交清理任务（迁移进行中返回 409；已有任务运行返回现有 `task_id`）。
+  - `GET /api/data/bj-purge/{task_id}`：轮询任务状态与删除统计。
+  - 清理内容：28 张代码表 + `track_pool/track_daily` + `watchlist/watchlist_group_item`（联动明细、重建竞价日汇总与日线年汇总、清 `api`/`bf` 缓存前缀、写 `bj_purged_v1/bj_purged_at` meta），支持 dry-run 预览与幂等重跑。
 
 ## 命令行工具（运维/排障）
 

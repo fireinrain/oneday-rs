@@ -2087,6 +2087,9 @@ async fn rank_history_route(
     ApiQuery(q): ApiQuery<RankHistoryQuery>,
 ) -> AppResult<Json<Value>> {
     let days = crate::extract::pydantic_int_range("days", &q.days, 1, 500)?;
+    if !q.code.is_empty() && crate::codes::is_bj_code(&q.code) {
+        return Err(AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     let out = rank_history_impl(&state, &q.board, &q.code, &q.date, days).await?;
     Ok(success(out))
 }

@@ -2347,6 +2347,121 @@
         }
       }
     },
+    "/api/data/bj-purge": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Bj Purge Start",
+        "description": "提交一次北交所存量清理任务（超管）。\n\n``dry_run=true`` 只统计各表命中的行数不删除，前端据此展示确认框；\n确认后以 ``dry_run=false`` 真正执行（单事务删除 + 重算派生汇总 + 清缓存）。\n同一时刻只允许一个任务；已有任务在跑时返回该任务，调用方沿用其 task_id 轮询。",
+        "operationId": "bj_purge_start_api_data_bj_purge_post",
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Dry Run"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data/bj-purge/{task_id}": {
+      "get": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Bj Purge Status",
+        "description": "查询北交所清理任务进度/结果。",
+        "operationId": "bj_purge_status_api_data_bj_purge__task_id__get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/data/fetch": {
       "post": {
         "tags": [

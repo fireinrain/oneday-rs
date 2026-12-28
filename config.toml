@@ -42,6 +42,15 @@ ff_breaker_cooldown = 300
 email = "admin@admin.com"
 password = "admin123"
 
+[tasks]
+# 后台任务池：固定 Worker + 有界队列；环境变量 TASKS_* 可覆盖。
+workers = 4
+queue_size = 64
+task_timeout_sec = 7200
+shutdown_grace_sec = 5
+result_ttl_sec = 7200
+max_retained_tasks = 1000
+
 [cors]
 # 允许的跨域来源（逗号分隔）。留空 = 不启用跨域，前端与 API 同源托管时无需配置。
 # 生产不要使用 "*"。也可用环境变量 CORS_ALLOW_ORIGINS 覆盖。
@@ -72,3 +81,11 @@ limit_codes = ""
 keep_days = 90
 # 全网热榜：同花顺 / 东方财富 / 淘股吧。
 # 淘股吧搜索热榜为服务端渲染 HTML，无需 cookie，无需登录。
+
+[wencai]
+# 同花顺问财网页查询。敏感凭证请用环境变量 WENCAI_COOKIE / WENCAI_PROXY_URL 覆盖。
+cookie = ""
+proxy_url = ""
+timeout_sec = 25
+min_interval_ms = 500
+max_retries = 1

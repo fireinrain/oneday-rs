@@ -193,7 +193,7 @@ pub fn principal_of(user: &db::RowMap) -> Option<Principal> {
     let status = user
         .get("status")
         .and_then(Value::as_str)
-        .unwrap_or("active");
+        .unwrap_or("disabled");
     if status != "active" {
         return None;
     }

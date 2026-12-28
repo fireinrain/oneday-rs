@@ -294,6 +294,9 @@ async fn intraday(
             if code.is_empty() {
                 return Err(AppError::bad_request("需要 code 参数"));
             }
+            if crate::codes::is_bj_code(&code) {
+                return Err(AppError::bad_request(crate::codes::BJ_REJECT));
+            }
             let tr = crate::modules::common::fetch_intraday_trend(&state.http, &code)
                 .await
                 .map_err(|e| AppError::bad_gateway(format!("分时拉取失败: {e}")))?;
@@ -358,6 +361,9 @@ async fn trend(
 ) -> AppResult<Json<Value>> {
     if q.code.is_empty() {
         return Err(AppError::bad_request("需要 code 参数"));
+    }
+    if crate::codes::is_bj_code(&q.code) {
+        return Err(AppError::bad_request(crate::codes::BJ_REJECT));
     }
     if !q.source.is_empty() && !SOURCES.contains(&q.source.as_str()) {
         return Err(AppError::bad_request("source 必须为 ths|dfcf|tgb"));

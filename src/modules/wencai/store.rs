@@ -279,6 +279,15 @@ pub async fn save_run(
     run: &Map<String, Value>,
     picks: &[Value],
 ) -> AppResult<i64> {
+    // 硬性范围：北交所不进订阅入选快照
+    let picks: Vec<Value> = picks
+        .iter()
+        .filter(|p| {
+            let code = p.get("code").and_then(Value::as_str).unwrap_or("");
+            !crate::codes::is_bj_code(code)
+        })
+        .cloned()
+        .collect();
     let mut tx = state.db.begin().await?;
     let sid = run
         .get("subscription_id")
@@ -415,7 +424,11 @@ pub async fn latest_kline_many(
     codes: &[String],
 ) -> AppResult<std::collections::HashMap<String, RowMap>> {
     let mut out = std::collections::HashMap::new();
-    let mut uniq: Vec<String> = codes.iter().filter(|c| !c.is_empty()).cloned().collect();
+    let mut uniq: Vec<String> = codes
+        .iter()
+        .filter(|c| !c.is_empty() && !crate::codes::is_bj_code(c))
+        .cloned()
+        .collect();
     uniq.sort();
     uniq.dedup();
     for chunk in uniq.chunks(400) {

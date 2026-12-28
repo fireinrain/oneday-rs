@@ -59,6 +59,19 @@ pub struct Config {
     /// 是否 Mock 国家队数据（NATIONALTM_MOCK=true）
     pub nationaltm_mock: bool,
 
+    pub tasks_workers: usize,
+    pub tasks_queue_size: usize,
+    pub tasks_task_timeout_sec: f64,
+    pub tasks_shutdown_grace_sec: f64,
+    pub tasks_result_ttl_sec: f64,
+    pub tasks_max_retained: usize,
+
+    pub wencai_cookie: String,
+    pub wencai_proxy_url: String,
+    pub wencai_timeout_sec: u64,
+    pub wencai_min_interval_ms: i64,
+    pub wencai_max_retries: i64,
+
     raw: toml::Value,
 }
 
@@ -198,6 +211,37 @@ impl Config {
             .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
             .unwrap_or(false);
 
+        let env_i64_or = |env_key: &str, section: &str, key: &str, default: i64| -> i64 {
+            env::var(env_key)
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .or_else(|| Self::get_i64(&raw, section, key))
+                .unwrap_or(default)
+        };
+        let tasks_workers = env_i64_or("TASKS_WORKERS", "tasks", "workers", 4).max(1) as usize;
+        let tasks_queue_size =
+            env_i64_or("TASKS_QUEUE_SIZE", "tasks", "queue_size", 64).max(1) as usize;
+        let tasks_task_timeout_sec =
+            env_i64_or("TASKS_TIMEOUT_SEC", "tasks", "task_timeout_sec", 7200).max(1) as f64;
+        let tasks_shutdown_grace_sec =
+            env_i64_or("TASKS_SHUTDOWN_GRACE_SEC", "tasks", "shutdown_grace_sec", 5).max(0) as f64;
+        let tasks_result_ttl_sec =
+            env_i64_or("TASKS_RESULT_TTL_SEC", "tasks", "result_ttl_sec", 7200).max(1) as f64;
+        let tasks_max_retained =
+            env_i64_or("TASKS_MAX_RETAINED", "tasks", "max_retained_tasks", 1000).max(1) as usize;
+        let wencai_cookie = env_str("WENCAI_COOKIE")
+            .or_else(|| Self::get_str(&raw, "wencai", "cookie"))
+            .unwrap_or_default();
+        let wencai_proxy_url = env_str("WENCAI_PROXY_URL")
+            .or_else(|| Self::get_str(&raw, "wencai", "proxy_url"))
+            .unwrap_or_default();
+        let wencai_timeout_sec =
+            env_i64_or("WENCAI_TIMEOUT_SEC", "wencai", "timeout_sec", 25).max(1) as u64;
+        let wencai_min_interval_ms =
+            env_i64_or("WENCAI_MIN_INTERVAL_MS", "wencai", "min_interval_ms", 500).max(0);
+        let wencai_max_retries =
+            env_i64_or("WENCAI_MAX_RETRIES", "wencai", "max_retries", 1).max(0);
+
         Self {
             base_dir,
             config_path,
@@ -230,6 +274,17 @@ impl Config {
             github_token,
             github_repo,
             nationaltm_mock,
+            tasks_workers,
+            tasks_queue_size,
+            tasks_task_timeout_sec,
+            tasks_shutdown_grace_sec,
+            tasks_result_ttl_sec,
+            tasks_max_retained,
+            wencai_cookie,
+            wencai_proxy_url,
+            wencai_timeout_sec,
+            wencai_min_interval_ms,
+            wencai_max_retries,
             raw,
         }
     }
@@ -271,6 +326,17 @@ impl Config {
             github_token: String::new(),
             github_repo: String::new(),
             nationaltm_mock: false,
+            tasks_workers: 4,
+            tasks_queue_size: 64,
+            tasks_task_timeout_sec: 7200.0,
+            tasks_shutdown_grace_sec: 5.0,
+            tasks_result_ttl_sec: 7200.0,
+            tasks_max_retained: 1000,
+            wencai_cookie: String::new(),
+            wencai_proxy_url: String::new(),
+            wencai_timeout_sec: 25,
+            wencai_min_interval_ms: 500,
+            wencai_max_retries: 1,
             raw: toml::Value::Table(Default::default()),
         }
     }

@@ -40,3 +40,8 @@
 `POST /api/track/pool/70/confirm`、再次 confirm（400）、`POST /pool-from/20261223`、
 `POST /api/track/pool/70/exit`、再次 exit（400）、`DELETE /pool/70`、再次 DELETE、`DELETE /pool`（ids=[130,203]）、
 `DELETE /pool`（不存在 id）——结果与 Python TestClient 完全一致。
+
+
+## 2026-12-28 最新 Python `bd971dc0` 对齐
+- 北交所守卫：limit_up 入池排除 `688` 与 BJ（含 92）、`add_manual` 拒绝 BJ、`refresh_all` 活跃过滤 BJ、`get_track_pool` 读路径 drop BJ、`add_track_pool` 拒绝 BJ。
+- `refresh_entered` 改用按 `zt_date/entered_date` 锚定的 qfq 序列并计算 `anchor_f`，止损/止盈/移动止盈写入 `exit_raw`（`raw_close` 优先或 qfq→raw 换算）；support backfill 使用 qfq anchor。

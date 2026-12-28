@@ -51,3 +51,11 @@
     - `GET /api/nt/detail/600000/history-costs` → 1 条 `{"hist_cost":10.21,"total_invest":395367.84,"total_shares":38717.47,"first_buy_date":"20200930",...}`；
     - `POST /api/nt/repair` → `result {"status":"done","fixed":1,"targets":1}`，history-costs 同步更新。
 - 至此 nationaltm 20/20 条路由全部 VERIFIED（`migration/modules/nationaltm.status.json`）：13 条只读 HTTP 对拍 0 差异；reanalyze 结果+DB 0 差异；sync/sync-incremental/sync-test-data 在 mock 模式成功路径结果一致；history-trace/repair 真实网络路径输出一致。live 上游依赖 push2his/clist 见 Q-002。
+
+
+## 2026-12-28 最新 Python `bd971dc0` 对齐
+- 历史股东考古仅请求 `RPT_F10_EH_HOLDERS`，统一标准化 `end_date/hold_amount`（万股）并按 `(holder,end_date)` 去重；匹配收紧为精确或前后缀 <=4 字符差异。
+- 历史成本按 `nt_history_trace_rev=2` 版本 meta 判定升级；失败票计数；`basis_date → first_buy_date → calc_date` 日期归一化 fallback。
+- 分析引擎：股东 SQL/循环限定 `report_type=TOP10` 且过滤北交所；历史成本日期 fallback 补 `calc_date/report end_date`；VWAP 市场行按票缓存消除 N+1。
+- 抓取：`save_shareholders/save_fundamentals/get_target_codes` 等过滤北交所；`save_daily_kline_full` 非 full 迁移期跳过、full 扩展起始日期、单事务 `replace_rows` 替换、写入后同步因子；新增 `refetch_raw_kline`；`fix_stock` 跳过北交所。
+- history trace 归一化字段与 `api_row_to_rowmap` 双向兼容（原始 `END_DATE/HOLD_NUM` 与归一化 `end_date/hold_amount`）。

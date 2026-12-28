@@ -181,7 +181,7 @@ async fn kline_5d(
 ) -> crate::error::AppResult<std::collections::HashMap<String, Value>> {
     use std::collections::HashMap;
     let mut out: HashMap<String, Value> = HashMap::new();
-    let mut codes: Vec<String> = codes.iter().filter(|c| !c.is_empty()).cloned().collect();
+    let mut codes: Vec<String> = crate::codes::drop_bj_codes(codes);
     codes.sort();
     codes.dedup();
     if codes.is_empty() {
@@ -200,7 +200,8 @@ async fn kline_5d(
     if prev.len() < 5 {
         return Ok(out);
     }
-    let start_d = prev.first().cloned().unwrap_or_else(|| date.to_string());
+    // Python `prev` 为降序，取 `prev[-1]`（最旧的 prior day）作为区间起点与基准日。
+    let start_d = prev.last().cloned().unwrap_or_else(|| date.to_string());
     let mut rows_map = crate::store::get_kline_series_many_adjust(
         &state.db,
         &codes,
@@ -275,6 +276,8 @@ async fn stock_route(
     if pool.is_empty() {
         return Err(AppError::not_found(format!("{date} 无涨停池数据")));
     }
+    let mut pool = pool;
+    crate::codes::retain_non_bj_rows(&mut pool, &["code"]);
     let codes: Vec<String> = pool
         .iter()
         .filter_map(|r| r.get("code").and_then(Value::as_str).map(str::to_string))

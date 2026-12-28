@@ -485,6 +485,9 @@ async fn build_candidate_pool(
     .await?;
     for r in rows {
         if let Some(code) = r.get("code").and_then(Value::as_str) {
+            if !is_a_share(code) {
+                continue;
+            }
             cand.entry(code.to_string()).or_default();
         }
     }

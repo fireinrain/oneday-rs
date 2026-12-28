@@ -60,6 +60,10 @@ pub async fn get_track_by_code_zt(
 }
 
 pub async fn add_track_pool(state: &AppState, row: &Map<String, Value>) -> AppResult<Option<i64>> {
+    let code = row.get("code").and_then(Value::as_str).unwrap_or("");
+    if crate::codes::is_bj_code(code) {
+        return Err(crate::error::AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     if get_track_by_code_zt(
         state,
         row.get("code").and_then(Value::as_str).unwrap_or(""),

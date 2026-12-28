@@ -1,4 +1,8 @@
 //! 复权因子抓取与同步（对齐原 `app/data/fetcher.py` 的因子段）。
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 use sqlx::AnyPool;
 
@@ -9,10 +13,11 @@ const SINA_FACTOR_URL: &str = "https://finance.sina.com.cn/realstock/company/{sy
 
 pub fn sina_symbol(code: &str) -> String {
     let c = code.trim();
+    if crate::codes::is_bj_code(c) {
+        return String::new();
+    }
     if c.starts_with('6') || c.starts_with('5') || c.starts_with('9') {
         format!("sh{c}")
-    } else if c.starts_with('4') || c.starts_with('8') || c.starts_with("92") {
-        format!("bj{c}")
     } else {
         format!("sz{c}")
     }
@@ -123,7 +128,9 @@ pub fn parse_em_factor_klines(raw_klines: &[Value], hfq_klines: &[Value]) -> Vec
             continue;
         }
         let f = ch / rc;
-        if (f / last_f - 1.0).abs() > 0.001 {
+        // 对齐 Python `_parse_em_factor_klines`：噪声阈值随股价变化，且只接受单调上升的新增因子
+        let tol = 0.003_f64.max(0.02 / rc);
+        if f > last_f && (f / last_f - 1.0) > tol {
             out.push((d, crate::modules::common::py_round(f, 6)));
             last_f = f;
         }
@@ -158,7 +165,7 @@ fn is_six_digit(code: &str) -> bool {
 }
 
 async fn fetch_em(http: &reqwest::Client, code: &str) -> Option<Vec<(String, f64)>> {
-    if !is_six_digit(code) {
+    if !is_six_digit(code) || crate::codes::is_bj_code(code) {
         return None;
     }
     let secid = if code.starts_with('5') || code.starts_with('6') || code.starts_with('9') {
@@ -215,15 +222,31 @@ pub async fn fetch_adj_factors(
     http: &reqwest::Client,
     code: &str,
 ) -> Option<(Vec<(String, f64)>, String)> {
-    if !is_six_digit(code.trim()) {
+    let c = code.trim();
+    if !is_six_digit(c) || crate::codes::is_bj_code(c) {
         return None;
     }
+    let mut empty_sina: Option<(Vec<(String, f64)>, String)> = None;
     for kind in ["hfq", "qfq"] {
-        if let Some(ev) = fetch_sina(http, code, kind).await {
-            return Some((ev, format!("sina-{kind}")));
+        if let Some(ev) = fetch_sina(http, c, kind).await {
+            if !ev.is_empty() {
+                return Some((ev, format!("sina-{kind}")));
+            }
+            if empty_sina.is_none() {
+                empty_sina = Some((ev, format!("sina-{kind}")));
+            }
         }
     }
-    fetch_em(http, code).await.map(|ev| (ev, "em".to_string()))
+    if let Some(empty) = empty_sina {
+        // 新浪两个文件都为空壳时，用东财交叉确认；东财有事件则以东财为准，否则保留合法空事件
+        if let Some(ev) = fetch_em(http, c).await {
+            if !ev.is_empty() {
+                return Some((ev, "em".to_string()));
+            }
+        }
+        return Some(empty);
+    }
+    fetch_em(http, c).await.map(|ev| (ev, "em".to_string()))
 }
 
 pub fn now_hhmm() -> (u32, u32) {
@@ -232,20 +255,69 @@ pub fn now_hhmm() -> (u32, u32) {
     (now.hour(), now.minute())
 }
 
+const FACTOR_FAIL_COOLDOWN: Duration = Duration::from_secs(600);
+static FACTOR_FAIL_UNTIL: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+static FACTOR_LOCKS: OnceLock<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+fn fail_until() -> &'static Mutex<HashMap<String, Instant>> {
+    FACTOR_FAIL_UNTIL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn factor_lock(code: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut m = FACTOR_LOCKS
+        .get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .await;
+    m.entry(code.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+fn is_fresh_stamp(
+    stamp: &str,
+    now: &chrono::DateTime<chrono::FixedOffset>,
+    is_td: Option<bool>,
+) -> bool {
+    if stamp.is_empty() {
+        return false;
+    }
+    if is_td == Some(false) {
+        let Ok(sd) = chrono::NaiveDate::parse_from_str(
+            &stamp.chars().take(10).collect::<String>(),
+            "%Y-%m-%d",
+        ) else {
+            return true;
+        };
+        return (now.date_naive() - sd).num_days() <= 10;
+    }
+    let today = now.format("%Y-%m-%d").to_string();
+    if !stamp.starts_with(&today) {
+        return false;
+    }
+    let hm: String = stamp.chars().skip(11).take(5).collect();
+    if now.format("%H%M").to_string().as_str() < "0915" {
+        return true;
+    }
+    hm.as_str() >= "09:15"
+}
+
+async fn trading_day_safe(pool: &AnyPool, today: &str) -> Option<bool> {
+    store::is_trading_day(pool, today).await.ok().flatten()
+}
+
 pub async fn factor_fresh_today(pool: &AnyPool, code: &str) -> bool {
+    if crate::codes::is_bj_code(code) {
+        return false;
+    }
     let stamp = match store::adj_factor_synced_stamp(pool, code).await {
         Ok(s) => s,
         Err(_) => return false,
     };
-    let today = crate::time::now_cn().format("%Y-%m-%d").to_string();
-    if stamp.is_empty() || !stamp.starts_with(&today) {
-        return false;
-    }
-    let (h, m) = now_hhmm();
-    if (h, m) < (9, 15) {
-        return true;
-    }
-    stamp.chars().skip(11).take(5).collect::<String>().as_str() >= "09:15"
+    let now = crate::time::now_cn();
+    let today = now.format("%Y%m%d").to_string();
+    let is_td = trading_day_safe(pool, &today).await;
+    is_fresh_stamp(&stamp, &now, is_td)
 }
 
 pub async fn sync_adj_factor(
@@ -255,22 +327,121 @@ pub async fn sync_adj_factor(
     force: bool,
 ) -> AppResult<bool> {
     let c = code.trim();
-    if c.is_empty() {
+    if c.is_empty() || crate::codes::is_bj_code(c) {
         return Ok(false);
     }
+    let lock = factor_lock(c).await;
+    let _guard = lock.lock().await;
     if !force && factor_fresh_today(pool, c).await {
         return Ok(true);
     }
+    if !force {
+        let fu = fail_until().lock().unwrap_or_else(|e| e.into_inner());
+        if fu.get(c).map(|t| *t > Instant::now()).unwrap_or(false) {
+            return Ok(false);
+        }
+    }
     let Some((events, source)) = fetch_adj_factors(http, c).await else {
-        tracing::warn!("复权因子抓取失败 {c}：保留现有因子，待下次重试");
+        fail_until()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(c.to_string(), Instant::now() + FACTOR_FAIL_COOLDOWN);
+        tracing::warn!(
+            "复权因子抓取失败 {c}：保留现有因子，待 {} 秒后重试",
+            FACTOR_FAIL_COOLDOWN.as_secs()
+        );
         return Ok(false);
     };
     match store::replace_adj_factors(pool, c, &events, &source).await {
-        Ok(_) => Ok(true),
+        Ok(_) => {
+            fail_until()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(c);
+            Ok(true)
+        }
         Err(e) => {
+            fail_until()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(c.to_string(), Instant::now() + FACTOR_FAIL_COOLDOWN);
             tracing::warn!("复权因子落库失败 {c}: {}", e.message());
             Ok(false)
         }
+    }
+}
+
+/// 批量确保一组标的因子新鲜（对齐 Python `sync_adj_factors`）：
+/// 一次分组查询取回全部时间戳，只对 stale 的票并发（最多 4 个）刷新，读路径不因单票失败中断。
+pub async fn sync_adj_factors(
+    http: &reqwest::Client,
+    pool: &AnyPool,
+    codes: &[String],
+    max_workers: usize,
+) {
+    let mut cs: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in codes {
+        let c = raw.trim();
+        if c.is_empty()
+            || !is_six_digit(c)
+            || crate::codes::is_bj_code(c)
+            || !seen.insert(c.to_string())
+        {
+            continue;
+        }
+        cs.push(c.to_string());
+    }
+    if cs.is_empty() {
+        return;
+    }
+    let now = crate::time::now_cn();
+    let today = now.format("%Y%m%d").to_string();
+    let is_td = trading_day_safe(pool, &today).await;
+    let mut stamps: HashMap<String, String> = HashMap::new();
+    for batch in cs.chunks(400) {
+        let ph = vec!["?"; batch.len()].join(",");
+        let binds: Vec<crate::db::DbVal> = batch.iter().map(crate::db::DbVal::text).collect();
+        if let Ok(rows) = crate::db::fetch_all(
+            pool,
+            &format!(
+                "SELECT code, MAX(updated_at) AS stamp FROM adj_factor WHERE code IN ({ph}) GROUP BY code"
+            ),
+            &binds,
+        )
+        .await
+        {
+            for r in rows {
+                if let (Some(c), Some(s)) = (
+                    r.get("code").and_then(Value::as_str),
+                    r.get("stamp").and_then(Value::as_str),
+                ) {
+                    stamps.insert(c.to_string(), s.to_string());
+                }
+            }
+        }
+    }
+    let stale: Vec<String> = cs
+        .into_iter()
+        .filter(|c| !is_fresh_stamp(stamps.get(c).map(String::as_str).unwrap_or(""), &now, is_td))
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    let workers = max_workers.max(1).min(stale.len());
+    let sem = Arc::new(tokio::sync::Semaphore::new(workers));
+    let mut handles = Vec::new();
+    for c in stale {
+        let sem = sem.clone();
+        let http = http.clone();
+        let pool = pool.clone();
+        handles.push(tokio::spawn(async move {
+            let Ok(_p) = sem.acquire().await else { return };
+            let _ = sync_adj_factor(&http, &pool, &c, false).await;
+        }));
+    }
+    for h in handles {
+        let _ = h.await;
     }
 }
 

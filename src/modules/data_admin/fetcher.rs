@@ -262,7 +262,11 @@ pub async fn fetch_limit_up(state: &AppState, d: &str) -> (Vec<RowMap>, Vec<RowM
             ])
         })
         .collect();
-    (zu_rows, zb_rows, dt_rows)
+    (
+        crate::codes::drop_bj_rows(zu_rows, &["code"]),
+        crate::codes::drop_bj_rows(zb_rows, &["code"]),
+        crate::codes::drop_bj_rows(dt_rows, &["code"]),
+    )
 }
 
 async fn fetch_pool(
@@ -475,6 +479,9 @@ pub async fn fetch_all_market_spot(state: &AppState) -> Vec<RowMap> {
                 continue;
             }
             let code = f.get(2).copied().unwrap_or("");
+            if crate::codes::is_bj_code(code) {
+                continue;
+            }
             let Ok(pct) = f.get(32).copied().unwrap_or("").parse::<f64>() else {
                 continue;
             };

@@ -100,7 +100,7 @@ pub fn buy_fill_price_ref(
         return None;
     }
     if let Some(lp) = limit_pct {
-        let base = ref_close.unwrap_or(entry);
+        let base = ref_close.filter(|v| *v != 0.0).unwrap_or(entry);
         if base > 0.0 {
             let cap = base * (1.0 + lp / 100.0);
             if o >= cap - 1e-6 {

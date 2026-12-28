@@ -124,14 +124,17 @@ pub async fn fetch_ths(state: &AppState, limit: i64) -> Result<Vec<Value>, Strin
         .cloned()
         .unwrap_or_default();
     let mut out: Vec<Value> = Vec::new();
-    for item in list.into_iter().take(limit.max(0) as usize) {
+    for item in list {
+        if out.len() as i64 >= limit.max(0) {
+            break;
+        }
         let code = item
             .get("code")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
             .to_string();
-        if code.is_empty() {
+        if code.is_empty() || crate::codes::is_bj_code(&code) {
             continue;
         }
         let rate = as_text(item.get("rate"));
@@ -175,12 +178,18 @@ pub async fn fetch_dfcf(state: &AppState, limit: i64) -> Result<Vec<Value>, Stri
         .cloned()
         .unwrap_or_default();
     let mut out: Vec<Value> = Vec::new();
-    for item in items.into_iter().take(limit.max(0) as usize) {
+    for item in items {
+        if out.len() as i64 >= limit.max(0) {
+            break;
+        }
         let sc = item.get("sc").and_then(Value::as_str).unwrap_or("");
         if sc.len() < 8 {
             continue;
         }
         let code = &sc[sc.len() - 6..];
+        if crate::codes::is_bj_code(code) {
+            continue;
+        }
         out.push(json!({
             "rank": as_i64(item.get("rk")).unwrap_or(0),
             "code": code,
@@ -251,7 +260,7 @@ pub async fn fetch_taoguba(state: &AppState, limit: i64) -> Result<Vec<Value>, S
     let mut out: Vec<Value> = Vec::new();
     for it in dto {
         let code = tgb_symbol_to_code(it.get("fullCode").and_then(Value::as_str).unwrap_or(""));
-        if code.is_empty() {
+        if code.is_empty() || crate::codes::is_bj_code(&code) {
             continue;
         }
         let name = it
@@ -335,7 +344,16 @@ pub async fn fetch_all(state: &AppState, limit: i64) -> Map<String, Value> {
             _ => Ok(Vec::new()),
         };
         match fetched {
-            Ok(mut rows) => {
+            Ok(rows) => {
+                let mut rows: Vec<Value> = rows
+                    .into_iter()
+                    .filter(|r| {
+                        !r.get("code")
+                            .and_then(Value::as_str)
+                            .map(crate::codes::is_bj_code)
+                            .unwrap_or(false)
+                    })
+                    .collect();
                 enrich_quotes(state, &mut rows).await;
                 result.insert(source.to_string(), Value::Array(rows));
             }

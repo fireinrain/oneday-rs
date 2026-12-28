@@ -127,14 +127,19 @@ pub async fn validation(state: &AppState, max_dates: i64) -> AppResult<Value> {
 
     let mut klines_by_code: HashMap<String, Vec<RowMap>> = HashMap::new();
     if !codes.is_empty() && !span.is_empty() {
-        klines_by_code = astore::get_kline_series_many(
-            state,
+        let maps = crate::store::get_klines_many_adjust(
+            &state.db,
             &codes,
             &span[0],
             span.last().map(String::as_str).unwrap_or(""),
-            &["code", "date", "open", "high", "low", "close"],
+            "qfq",
         )
         .await?;
+        for (c, m) in maps {
+            if !m.is_empty() {
+                klines_by_code.insert(c, m.into_values().collect());
+            }
+        }
     }
     let mut bar_maps: HashMap<String, HashMap<String, RowMap>> = HashMap::new();
     for (c, rs) in &klines_by_code {
@@ -281,11 +286,28 @@ pub async fn validation(state: &AppState, max_dates: i64) -> AppResult<Value> {
                 bump(&mut counted, "bad_price", 1);
                 continue;
             }
-            if limit_up_locked(&code, bar_t, fv(it, "pre_close")) {
+            let raw_bar = |bar: &RowMap| -> RowMap {
+                let mut m = RowMap::new();
+                for k in ["open", "high", "low", "close"] {
+                    let v = fv(bar, &format!("raw_{k}")).or_else(|| fv(bar, k));
+                    m.insert(k.to_string(), v.map(Value::from).unwrap_or(Value::Null));
+                }
+                m
+            };
+            let raw_t = raw_bar(bar_t);
+            let raw_t1 = raw_bar(bar_t1);
+            let pre_t = fv(bar_t, "ref_close")
+                .filter(|v| *v != 0.0)
+                .or_else(|| fv(it, "pre_close"));
+            if limit_up_locked(&code, &raw_t, pre_t) {
                 bump(&mut counted, "limit_up_locked_t", 1);
                 continue;
             }
-            if limit_down_locked(&code, bar_t1, Some(entry)) {
+            let pre_t1 = fv(bar_t1, "ref_close")
+                .filter(|v| *v != 0.0)
+                .or_else(|| fv(bar_t, "raw_close").filter(|v| *v != 0.0))
+                .or(Some(entry));
+            if limit_down_locked(&code, &raw_t1, pre_t1) {
                 bump(&mut counted, "limit_down_locked_t1", 1);
                 continue;
             }

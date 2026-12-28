@@ -7,6 +7,9 @@ use serde_json::{Map, Value};
 /// 已带 `sh/sz/bj` 前缀的 8 位代码原样返回（指数要用）。
 pub fn tx_symbol(code: &str) -> String {
     let c = code.trim();
+    if crate::codes::is_bj_code(c) {
+        return String::new();
+    }
     let lower = c.to_ascii_lowercase();
     if c.len() == 8 && matches!(&lower[..2], "sh" | "sz" | "bj") {
         return lower;
@@ -44,9 +47,14 @@ pub async fn tx_raw(http: &reqwest::Client, codes: &[String]) -> HashMap<String,
     }
     let symbols = codes
         .iter()
+        .filter(|c| !c.trim().is_empty() && !crate::codes::is_bj_code(c))
         .map(|c| tx_symbol(c))
+        .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(",");
+    if symbols.is_empty() {
+        return out;
+    }
     let url = format!("https://qt.gtimg.cn/q={symbols}");
     let text = match http.get(&url).send().await {
         Ok(resp) => match resp.text().await {
@@ -80,6 +88,9 @@ fn opt_val(v: Option<f64>) -> Value {
 pub async fn fetch_quotes(http: &reqwest::Client, codes: &[String]) -> Map<String, Value> {
     let mut out = Map::new();
     for (code, f) in tx_raw(http, codes).await {
+        if crate::codes::is_bj_code(&code) {
+            continue;
+        }
         if f.len() < 35 {
             continue;
         }
@@ -113,6 +124,9 @@ pub async fn fetch_quotes(http: &reqwest::Client, codes: &[String]) -> Map<Strin
 pub async fn fetch_quotes_full(http: &reqwest::Client, codes: &[String]) -> Map<String, Value> {
     let mut out = Map::new();
     for (code, f) in tx_raw(http, codes).await {
+        if crate::codes::is_bj_code(&code) {
+            continue;
+        }
         let price = tx_num(&f, 3, 1.0);
         let pct = tx_num(&f, 32, 1.0);
         if price.is_none() && pct.is_none() {
@@ -161,7 +175,9 @@ mod tests {
         assert_eq!(tx_symbol("600000"), "sh600000");
         assert_eq!(tx_symbol("000001"), "sz000001");
         assert_eq!(tx_symbol("300750"), "sz300750");
-        assert_eq!(tx_symbol("830799"), "bj830799");
+        assert_eq!(tx_symbol("830799"), "");
+        assert_eq!(tx_symbol("920001"), "");
+        assert_eq!(tx_symbol("4"), "");
         assert_eq!(tx_symbol("110043"), "sh110043");
         assert_eq!(tx_symbol("123001"), "sz123001");
         assert_eq!(tx_symbol("sh000001"), "sh000001");

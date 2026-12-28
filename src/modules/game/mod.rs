@@ -234,6 +234,14 @@ async fn pick_intraday(state: &AppState) -> AppResult<(String, String, Value)> {
 }
 
 async fn create_game(state: &AppState, req: GameNewRequest) -> AppResult<Value> {
+    if req
+        .code
+        .as_deref()
+        .map(|c| !c.is_empty() && crate::codes::is_bj_code(c))
+        .unwrap_or(false)
+    {
+        return Err(AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     let mode = if req.mode == "daily" || req.mode == "intraday" {
         req.mode.clone()
     } else {
@@ -351,6 +359,14 @@ async fn new_game(
     ApiJson(req): ApiJson<GameNewRequest>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("game:play")?;
+    if req
+        .code
+        .as_deref()
+        .map(|c| !c.is_empty() && crate::codes::is_bj_code(c))
+        .unwrap_or(false)
+    {
+        return Err(AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     let st = state.clone();
     let tid = state
         .tasks

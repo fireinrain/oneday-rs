@@ -130,6 +130,9 @@ fn str_of(v: Option<&Value>) -> String {
 
 /// 东财 datacenter 抓取十大股东 + 十大流通股东（对齐 `_fetch_shareholders_em`）。
 pub async fn fetch_shareholders_em(state: &AppState, code: &str) -> Vec<RowMap> {
+    if crate::codes::is_bj_ts_code(code) {
+        return Vec::new();
+    }
     throttle(&HOLDER_TH, "股东", 400, 1000).await;
     let secucode = get_secucode(code);
     let mut results: Vec<RowMap> = Vec::new();
@@ -280,9 +283,17 @@ pub async fn save_shareholders(
     codes: &[String],
     workers: usize,
 ) -> AppResult<i64> {
+    let codes: Vec<String> = codes
+        .iter()
+        .filter(|c| !crate::codes::is_bj_ts_code(c))
+        .cloned()
+        .collect();
+    if codes.is_empty() {
+        return Ok(0);
+    }
     if state.config.nationaltm_mock {
         tracing::info!("国家队ETL: [MOCK] 股东数据生成 {} 只股票", codes.len());
-        let rows = mock_generate_shareholders(codes, 4);
+        let rows = mock_generate_shareholders(&codes, 4);
         db::upsert_many(
             &state.db,
             "nt_shareholders",
@@ -381,6 +392,9 @@ pub async fn fetch_daily_kline_full(
     code: &str,
     full: bool,
 ) -> Option<Vec<RowMap>> {
+    if crate::codes::is_bj_code(code) {
+        return None;
+    }
     throttle(&DAILY_TH, "日K线", 500, 1200).await;
     let last = if full {
         None
@@ -394,13 +408,33 @@ pub async fn fetch_daily_kline_full(
         .ok()
         .flatten()
     };
+    let first = if full {
+        db::fetch_scalar_str(
+            &state.db,
+            "SELECT MIN(trade_date) FROM nt_market_data WHERE ts_code = ?",
+            &[db::DbVal::text(code)],
+        )
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     let today = crate::time::now_cn().format("%Y%m%d").to_string();
+    let mut default_start = "20200101".to_string();
+    if full {
+        if let Some(f) = first.filter(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit())) {
+            if f < default_start {
+                default_start = f;
+            }
+        }
+    }
     let start = match last.filter(|s| !s.is_empty()) {
         Some(l) => match chrono::NaiveDate::parse_from_str(&l, "%Y%m%d") {
             Ok(d) => (d + chrono::Duration::days(1)).format("%Y%m%d").to_string(),
             Err(_) => return None,
         },
-        None => "20200101".to_string(),
+        None => default_start,
     };
     if start > today {
         return Some(Vec::new());
@@ -475,9 +509,32 @@ pub async fn fetch_daily_kline_full(
 
 /// 批量抓取日 K 线并 upsert 入库，返回成功抓取的票数（对齐 `save_daily_kline`）。
 pub async fn save_daily_kline(state: &AppState, codes: &[String]) -> AppResult<i64> {
+    save_daily_kline_full(state, codes, false).await
+}
+
+pub async fn save_daily_kline_full(
+    state: &AppState,
+    codes: &[String],
+    full: bool,
+) -> AppResult<i64> {
+    let codes: Vec<String> = codes
+        .iter()
+        .filter(|c| !crate::codes::is_bj_ts_code(c))
+        .cloned()
+        .collect();
+    if codes.is_empty() {
+        return Ok(0);
+    }
+    if !full && super::nt_kline_mode(state).await != "raw" {
+        tracing::info!(
+            "国家队ETL: nt_market_data 仍在迁移（口径={}），跳过日K增量写入",
+            super::nt_kline_mode(state).await
+        );
+        return Ok(0);
+    }
     if state.config.nationaltm_mock {
         tracing::info!("国家队ETL: [MOCK] 日K线生成 {} 只股票", codes.len());
-        let rows = mock_generate_market_data(codes);
+        let rows = mock_generate_market_data(&codes);
         db::upsert_many(
             &state.db,
             "nt_market_data",
@@ -489,31 +546,74 @@ pub async fn save_daily_kline(state: &AppState, codes: &[String]) -> AppResult<i
         return Ok(codes.len() as i64);
     }
     let state_ref = state.clone();
-    let mut stream = futures::stream::iter(codes.to_vec())
-        .map(|code| {
+    let mut stream = futures::stream::iter(codes)
+        .map(move |code| {
             let st = state_ref.clone();
-            async move { fetch_daily_kline(&st, &code).await }
+            async move {
+                let rows = fetch_daily_kline_full(&st, &code, full).await;
+                (code, rows)
+            }
         })
         .buffer_unordered(2);
     let mut success = 0i64;
-    while let Some(rows) = stream.next().await {
+    while let Some((code, rows)) = stream.next().await {
         let Some(rows) = rows else { continue };
         if rows.is_empty() {
             continue;
         }
-        match db::upsert_many(
-            &state.db,
-            "nt_market_data",
-            &rows,
-            &["ts_code", "trade_date"],
-        )
-        .await
-        {
-            Ok(_) => success += 1,
-            Err(e) => tracing::warn!("国家队ETL: 日K写入异常 err={}", e.message()),
+        let res = if full {
+            db::replace_rows(
+                &state.db,
+                "DELETE FROM nt_market_data WHERE ts_code = ?",
+                &[db::DbVal::text(&code)],
+                "nt_market_data",
+                &rows,
+                &["ts_code", "trade_date"],
+            )
+            .await
+            .map(|_| ())
+        } else {
+            db::upsert_many(
+                &state.db,
+                "nt_market_data",
+                &rows,
+                &["ts_code", "trade_date"],
+            )
+            .await
+            .map(|_| ())
+        };
+        match res {
+            Ok(()) => {
+                let code6 = code.split('.').next().unwrap_or(&code).to_string();
+                if let Err(e) =
+                    crate::factor::sync_adj_factor(&state.http, &state.db, &code6, true).await
+                {
+                    tracing::warn!(
+                        "国家队ETL: 日K写入后同步复权因子失败 {code}: {}",
+                        e.message().chars().take(120).collect::<String>()
+                    );
+                }
+                success += 1;
+            }
+            Err(e) => tracing::warn!("国家队ETL: 日K写入异常 code={code} err={}", e.message()),
         }
     }
     Ok(success)
+}
+
+/// 全量重抓国家队日K为不复权原始价（对齐 `refetch_raw_kline`）。
+pub async fn refetch_raw_kline(state: &AppState, codes: Option<Vec<String>>) -> AppResult<Value> {
+    let opts = crate::modules::data_admin::price_migrate::NtMigrateOptions {
+        codes: codes.map(|cs| {
+            cs.into_iter()
+                .filter(|c| !crate::codes::is_bj_ts_code(c))
+                .collect()
+        }),
+        workers: 3,
+        drop_failed_after: Some(3),
+        ..Default::default()
+    };
+    Ok(crate::modules::data_admin::price_migrate::migrate_nt(state, &opts).await)
 }
 
 /// 东财全市场实时行情（akshare `stock_zh_a_spot_em` 的等价直连），返回 code → 行。
@@ -596,9 +696,17 @@ fn parse_spot_num(v: Option<&Value>) -> Option<f64> {
 
 /// 批量抓取基本面数据并 upsert 入库，返回成功抓取的票数（对齐 `save_fundamentals`）。
 pub async fn save_fundamentals(state: &AppState, codes: &[String]) -> AppResult<i64> {
+    let codes: Vec<String> = codes
+        .iter()
+        .filter(|c| !crate::codes::is_bj_ts_code(c))
+        .cloned()
+        .collect();
+    if codes.is_empty() {
+        return Ok(0);
+    }
     if state.config.nationaltm_mock {
         tracing::info!("国家队ETL: [MOCK] 基本面生成 {} 只股票", codes.len());
-        let rows = mock_generate_fundamentals(codes);
+        let rows = mock_generate_fundamentals(&codes);
         for r in &rows {
             db::upsert_row(&state.db, "nt_stock_fundamentals", r, &["ts_code"]).await?;
         }
@@ -619,7 +727,7 @@ pub async fn save_fundamentals(state: &AppState, codes: &[String]) -> AppResult<
     }
     let today = crate::time::now_cn().format("%Y%m%d").to_string();
     let mut rows: Vec<RowMap> = Vec::new();
-    for code in codes {
+    for code in &codes {
         let c = code.trim();
         let Some(r) = spot.get(c) else { continue };
         let Some(curr) = parse_spot_num(r.get("f2")) else {
@@ -668,6 +776,7 @@ pub async fn get_target_codes(state: &AppState) -> Vec<String> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|r| r.get("code").and_then(Value::as_str).map(str::to_string))
+        .filter(|c| !crate::codes::is_bj_code(c))
         .collect()
 }
 
@@ -682,6 +791,7 @@ pub async fn get_nt_target_codes(state: &AppState) -> Vec<String> {
     .unwrap_or_default()
     .into_iter()
     .filter_map(|r| r.get("ts_code").and_then(Value::as_str).map(str::to_string))
+    .filter(|c| !crate::codes::is_bj_ts_code(c))
     .collect()
 }
 
@@ -724,6 +834,10 @@ pub async fn sync_all(state: &AppState) -> AppResult<Value> {
 
 /// 增量同步：仅日K + 基本面 + 分析引擎（对齐 `sync_incremental`）。
 pub async fn sync_incremental(state: &AppState) -> AppResult<Value> {
+    if super::nt_kline_mode(state).await != "raw" {
+        tracing::info!("国家队ETL: 增量同步跳过（nt_market_data 口径迁移中）");
+        return Ok(json!({"skipped": true, "reason": "nt_market_data 价格口径迁移中"}));
+    }
     if let Some(p) = cleanup_mock_if_needed(state).await {
         tracing::info!("国家队ETL: 增量同步前已清理 mock 样品数据 {}", p["deleted"]);
     }
@@ -745,6 +859,7 @@ pub async fn sync_incremental(state: &AppState) -> AppResult<Value> {
 /// 生成测试用合成数据（股东 + 日K + 基本面 + 分析，无需网络，对齐 `generate_test_data`）。
 pub async fn generate_test_data(state: &AppState) -> AppResult<Value> {
     tracing::info!("国家队ETL: 开始生成测试数据");
+    super::init_nt_kline_mode(state).await;
     let today = crate::time::now_cn().format("%Y%m%d").to_string();
     let test_codes: Vec<String> = super::mock::MOCK_STOCKS
         .iter()

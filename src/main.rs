@@ -5,6 +5,27 @@ use oneday_rs::app::build_app;
 use oneday_rs::config::{redacted_summary, Config};
 use oneday_rs::state::AppState;
 
+fn verify_tz() {
+    let naive = chrono::Local::now();
+    let cn = oneday_rs::time::now_cn();
+    let skew_h = (naive.timestamp() as f64 - cn.timestamp() as f64).abs() / 3600.0;
+    let tz = std::env::var("TZ").unwrap_or_default();
+    if skew_h > 0.5 {
+        tracing::error!(
+            "容器时区异常：naive now() 与东八区差 {:.1} 小时（naive={}，TZ={:?}）——依赖 naive 时间的展示时间戳会全部偏移，别忽略这条日志",
+            skew_h,
+            naive.format("%Y-%m-%d %H:%M:%S"),
+            tz
+        );
+    } else {
+        tracing::info!(
+            "容器时区校验通过：naive now() 与东八区一致（{}，TZ={:?}）",
+            naive.format("%Y-%m-%d %H:%M:%S"),
+            tz
+        );
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -35,6 +56,7 @@ async fn main() {
         std::process::exit(code);
     }
 
+    verify_tz();
     let config = Config::load();
     tracing::info!("启动配置: {}", redacted_summary(&config));
 
@@ -49,12 +71,28 @@ async fn main() {
     // 备份临时目录：启动即回收（残留任务状态只存在于内存）。
     oneday_rs::modules::data_admin::purge_backup_dir();
 
+    // 启动即清一次废票（不看当日 daily meta，失败不阻断启动）
+    match oneday_rs::modules::track::repository::purge_track_dead(
+        &state,
+        oneday_rs::modules::track::MAX_TRACK_DAYS,
+        false,
+    )
+    .await
+    {
+        Ok(p) => {
+            if p["deleted"].as_i64().unwrap_or(0) > 0 {
+                tracing::info!("启动清理：硬删除废票 {} 只", p["deleted"]);
+            }
+        }
+        Err(e) => tracing::warn!("启动清理失败（不影响启动，日更 15:25 会再清一次）：{e}"),
+    }
+
     oneday_rs::modules::nationaltm::init_nt_kline_mode(&state).await;
-    oneday_rs::modules::data_admin::price_migrate::ensure_and_start(&state).await;
     // 启动检测/清理国家队 mock 样品数据（MOCK_MODE=false 时）
     if let Some(p) = oneday_rs::modules::nationaltm::mock::cleanup_mock_if_needed(&state).await {
         tracing::info!("启动清理：已移除国家投资 mock 样品数据 {}", p["deleted"]);
     }
+    oneday_rs::modules::data_admin::price_migrate::ensure_and_start(&state).await;
 
     // 调度器（后续模块化注册）
     oneday_rs::scheduler::start_all(state.clone());
@@ -340,6 +378,7 @@ async fn run_migrate_nt_kline_to_raw(args: &[String]) -> i32 {
         codes: effective_codes,
         workers: 2,
         drop_failed_after: None,
+        ..Default::default()
     };
     let mut res = oneday_rs::modules::data_admin::price_migrate::migrate_nt(&state, &opts).await;
     let status = res["status"].as_str().unwrap_or("").to_string();

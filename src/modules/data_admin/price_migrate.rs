@@ -43,6 +43,12 @@ fn set_state(f: impl FnOnce(&mut MigState)) {
     }
 }
 
+/// 后台自动价格迁移是否正在运行（供 bj_purge 启动前检查）。
+pub fn is_running() -> bool {
+    let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    g.running
+}
+
 pub fn status() -> Value {
     let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
     json!({
@@ -104,12 +110,18 @@ pub async fn ensure_and_start(state: &AppState) -> bool {
     tracing::info!("检测到旧口径存量（daily={need_daily} nt={need_nt} nt_history={need_hist}），启动后台自动升级");
     let st = state.clone();
     tokio::spawn(async move {
-        let ok = run_all(&st).await;
+        let (ok, did_price, did_hist) = run_all_inner(&st).await;
         set_state(|g| {
             g.running = false;
             if ok {
                 g.stage = "done".into();
-                g.message = "价格口径已全部切换为不复权原始价".into();
+                g.message = if did_price {
+                    "价格口径已全部切换为不复权原始价".into()
+                } else if did_hist {
+                    "国家队历史成本已按复权基准日重算完成".into()
+                } else {
+                    "自动升级已完成".into()
+                };
             } else {
                 g.stage = "error".into();
                 g.message = "自动迁移异常，详情见日志（重启后会继续）".into();
@@ -122,6 +134,13 @@ pub async fn ensure_and_start(state: &AppState) -> bool {
 /// 自动迁移主流程：daily_kline → nt_market_data → nt_history（必要时重算分析）。
 /// 对齐 Python `auto_migrate._run()`；返回 `false` 表示异常（状态置 error）。
 pub async fn run_all(state: &AppState) -> bool {
+    run_all_inner(state).await.0
+}
+
+/// 返回 `(ok, did_price_migrate, did_hist_upgrade)`，用于对齐 Python `_run()` 的最终提示。
+async fn run_all_inner(state: &AppState) -> (bool, bool, bool) {
+    let mut did_price = false;
+    let mut did_hist = false;
     let need_daily = crate::store::kline_price_mode(&state.db)
         .await
         .map(|m| m != "raw")
@@ -129,42 +148,49 @@ pub async fn run_all(state: &AppState) -> bool {
     if need_daily {
         let daily = run_daily(state).await;
         if !daily {
-            return false;
+            return (false, did_price, did_hist);
         }
+        did_price = true;
     }
+    let need_hist = super::super::nationaltm::history_trace::needs_basis_upgrade(state).await;
     if super::super::nationaltm::nt_kline_mode(state).await != "raw" {
-        let nt = run_nt(state).await;
+        let nt = run_nt(state, need_hist).await;
         if !nt {
-            return false;
+            return (false, did_price, did_hist);
         }
+        did_price = true;
     }
-    if super::super::nationaltm::history_trace::needs_basis_upgrade(state).await {
+    if need_hist {
         set_state(|g| {
             g.stage = "nt_history".into();
             g.message = "旧版国家队历史成本缺少复权基准日，正在按新算法自动重算".into();
         });
         if let Err(e) =
-            super::super::nationaltm::history_trace::run_history_trace(state, "incremental").await
+            super::super::nationaltm::history_trace::run_history_trace(state, "full").await
         {
             tracing::warn!(
                 "自动迁移：重算国家队历史成本失败：{}",
                 e.message().chars().take(200).collect::<String>()
             );
-            return true;
         }
-        set_state(|g| {
-            g.stage = "nt_analysis".into();
-            g.message = "国家队历史成本重算完成，正在重算分析引擎".into();
-        });
-        if let Err(e) = super::super::nationaltm::engine::run_analysis(state).await {
-            tracing::warn!(
-                "自动迁移：历史成本重算后刷新分析引擎失败：{}",
-                e.message().chars().take(200).collect::<String>()
-            );
+        // 无论重算是否失败，只要价格口径已是 raw，就必须补跑一次分析引擎
+        // （_run_nt 在存在历史成本待升级时把分析延后到这里）。
+        if super::super::nationaltm::nt_kline_mode(state).await == "raw" {
+            set_state(|g| {
+                g.stage = "nt_analysis".into();
+                g.message = "国家队历史成本重算完成，正在重算分析引擎".into();
+            });
+            if let Err(e) = super::super::nationaltm::engine::run_analysis(state).await {
+                tracing::warn!(
+                    "自动迁移：历史成本重算后刷新分析引擎失败：{}",
+                    e.message().chars().take(200).collect::<String>()
+                );
+            }
         }
         set_state(|g| g.message = "国家队历史成本已按复权基准日重算完成".into());
+        did_hist = true;
     }
-    true
+    (true, did_price, did_hist)
 }
 
 async fn run_daily(state: &AppState) -> bool {
@@ -203,11 +229,22 @@ async fn run_daily(state: &AppState) -> bool {
     }
 }
 
-async fn run_nt(state: &AppState) -> bool {
+async fn run_nt(state: &AppState, defer_analysis: bool) -> bool {
     loop {
         let opts = NtMigrateOptions {
             drop_failed_after: Some(3),
             workers: 3,
+            progress: Some(std::sync::Arc::new(|processed, total, _ok, failed| {
+                set_state(|g| {
+                    g.stage = "nt_market_data".into();
+                    g.total = total as i64;
+                    g.done = processed as i64;
+                    g.failed = failed as i64;
+                    g.message = format!(
+                        "正在自动迁移国家队日K为不复权原始价（本轮已处理 {processed}/{total}）"
+                    );
+                });
+            })),
             ..NtMigrateOptions::default()
         };
         let res = migrate_nt(state, &opts).await;
@@ -226,15 +263,21 @@ async fn run_nt(state: &AppState) -> bool {
         if matches!(status, "already_raw" | "migrated") {
             tracing::info!("自动迁移：nt_market_data 完成（status={status}）");
             if status == "migrated" {
-                set_state(|g| {
-                    g.stage = "nt_analysis".into();
-                    g.message = "国家队日K迁移完成，正在重算分析引擎".into();
-                });
-                if let Err(e) = super::super::nationaltm::engine::run_analysis(state).await {
-                    tracing::warn!(
-                        "自动迁移：重算国家队分析引擎失败：{}",
-                        e.message().chars().take(200).collect::<String>()
+                if defer_analysis {
+                    tracing::info!(
+                        "自动迁移：国家队日K迁移完成，分析引擎留待历史成本升级后统一重算"
                     );
+                } else {
+                    set_state(|g| {
+                        g.stage = "nt_analysis".into();
+                        g.message = "国家队日K迁移完成，正在重算分析引擎".into();
+                    });
+                    if let Err(e) = super::super::nationaltm::engine::run_analysis(state).await {
+                        tracing::warn!(
+                            "自动迁移：重算国家队分析引擎失败：{}",
+                            e.message().chars().take(200).collect::<String>()
+                        );
+                    }
                 }
             }
             return true;
@@ -259,12 +302,17 @@ pub struct DailyMigrateOptions {
     pub drop_failed_after: Option<i64>,
 }
 
+/// 国家队日K迁移进度回调：`(processed, total, ok, failed)`。
+pub type NtProgress = std::sync::Arc<dyn Fn(usize, usize, usize, usize) + Send + Sync>;
+
 /// 手动迁移国家队日K选项（对齐 `nationaltm.migrate.migrate_round(...)` 参数）。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct NtMigrateOptions {
     pub codes: Option<Vec<String>>,
     pub workers: usize,
     pub drop_failed_after: Option<i64>,
+    /// 每处理完一只票回调 `(processed, total, ok, failed)`。
+    pub progress: Option<NtProgress>,
 }
 
 async fn marker(pool: &sqlx::AnyPool, prefix: &str, code: &str) -> Option<String> {
@@ -694,7 +742,11 @@ async fn migrate_nt_code(state: &AppState, code: &str) -> (bool, String, usize) 
 pub async fn migrate_nt(state: &AppState, opts: &NtMigrateOptions) -> Value {
     let mode = super::super::nationaltm::nt_kline_mode(state).await;
     let targets: Vec<String> = match &opts.codes {
-        Some(list) => list.iter().filter(|s| !s.is_empty()).cloned().collect(),
+        Some(list) => crate::codes::drop_bj_codes(
+            list.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        ),
         None => {
             let rows = db::fetch_all(
                 &state.db,
@@ -709,6 +761,7 @@ pub async fn migrate_nt(state: &AppState, opts: &NtMigrateOptions) -> Value {
                         .and_then(|v| v.as_str())
                         .map(str::to_string)
                 })
+                .filter(|c| !crate::codes::is_bj_ts_code(c))
                 .collect()
         }
     };
@@ -736,18 +789,18 @@ pub async fn migrate_nt(state: &AppState, opts: &NtMigrateOptions) -> Value {
         let _ = db::set_meta(&state.db, "nt_kline_price_mode", "migrating").await;
         let n_workers = opts.workers.max(1).min(pending.len());
         use futures::StreamExt;
-        let outcomes: Vec<(String, (bool, String, usize))> =
-            futures::stream::iter(pending.iter().cloned().map(|code| {
-                let st = state.clone();
-                async move {
-                    let out = migrate_nt_code(&st, &code).await;
-                    (code, out)
-                }
-            }))
-            .buffered(n_workers)
-            .collect()
-            .await;
-        for (code, (ok, msg, _n)) in outcomes {
+        let mut stream = futures::stream::iter(pending.iter().cloned().map(|code| {
+            let st = state.clone();
+            async move {
+                let out = migrate_nt_code(&st, &code).await;
+                (code, out)
+            }
+        }))
+        .buffered(n_workers);
+        let total_n = targets.len();
+        let mut processed = 0usize;
+        while let Some((code, (ok, msg, _n))) = stream.next().await {
+            processed += 1;
             if ok {
                 ok_n += 1;
                 let _ = db::set_meta(&state.db, &format!("ntmkraw:done:{code}"), "1").await;
@@ -772,6 +825,9 @@ pub async fn migrate_nt(state: &AppState, opts: &NtMigrateOptions) -> Value {
                 )
                 .await;
                 tracing::warn!("国家队日K迁移失败 {code}: {short}");
+            }
+            if let Some(cb) = &opts.progress {
+                cb(processed, total_n, ok_n as usize, failed_n as usize);
             }
         }
     }

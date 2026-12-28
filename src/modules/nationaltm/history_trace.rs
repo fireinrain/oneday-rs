@@ -32,10 +32,10 @@ pub fn get_secucode(code: &str) -> String {
     if c.contains('.') {
         return c.to_string();
     }
-    if c.starts_with('6') || c.starts_with('5') || c.starts_with('9') {
-        format!("{c}.SH")
-    } else if c.starts_with('8') || c.starts_with('4') {
+    if crate::codes::is_bj_ts_code(c) {
         format!("{c}.BJ")
+    } else if c.starts_with('6') || c.starts_with('5') || c.starts_with('9') {
+        format!("{c}.SH")
     } else {
         format!("{c}.SZ")
     }
@@ -47,68 +47,109 @@ fn em_client(state: &AppState) -> &reqwest::Client {
 
 /// 从东财拉取单只股票的历史十大股东数据（对齐 `_fetch_history_holders`）。
 pub async fn fetch_history_holders(state: &AppState, secucode: &str) -> Vec<Value> {
+    if crate::codes::is_bj_ts_code(secucode) {
+        return Vec::new();
+    }
     let url = std::env::var("EASTMONEY_HISTORY_URL")
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "https://datacenter.eastmoney.com/securities/api/data/get".to_string());
-    let mut out: Vec<Value> = Vec::new();
-    for rpt_type in ["RPT_F10_EH_HOLDERS", "RPT_F10_EH_FREEHOLDERS"] {
-        let ms = 300 + (rand::random::<u64>() % (TRACE_DELAY_MAX - TRACE_DELAY_MIN + 1));
-        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-        let filter = format!("(SECUCODE=\"{secucode}\")");
-        let params = [
-            ("type", rpt_type),
-            ("sty", "END_DATE,HOLDER_NAME,HOLD_NUM"),
-            ("filter", filter.as_str()),
-            ("p", "1"),
-            ("ps", "5000"),
-            ("st", "END_DATE"),
-            ("sr", "1"),
-            ("source", "SELECT_SECU_DATA"),
-            ("client", "WEB"),
-        ];
-        let resp = em_client(state)
-            .get(&url)
-            .header("Referer", "https://datacenter.eastmoney.com/")
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-            )
-            .query(&params)
-            .timeout(std::time::Duration::from_secs(
-                state.config.fetch_timeout.max(1),
-            ))
-            .send()
-            .await;
-        let resp = match resp {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(
-                    "考古: 股东历史接口失败 secucode={secucode} err={}",
-                    e.to_string().chars().take(80).collect::<String>()
-                );
-                continue;
+    let mut dfs: Vec<Value> = Vec::new();
+    let ms = 300 + (rand::random::<u64>() % (TRACE_DELAY_MAX - TRACE_DELAY_MIN + 1));
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    let filter = format!("(SECUCODE=\"{secucode}\")");
+    let params = [
+        ("type", "RPT_F10_EH_HOLDERS"),
+        ("sty", "END_DATE,HOLDER_NAME,HOLD_NUM"),
+        ("filter", filter.as_str()),
+        ("p", "1"),
+        ("ps", "5000"),
+        ("st", "END_DATE"),
+        ("sr", "1"),
+        ("source", "SELECT_SECU_DATA"),
+        ("client", "WEB"),
+    ];
+    let resp = em_client(state)
+        .get(&url)
+        .header("Referer", "https://datacenter.eastmoney.com/")
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+        )
+        .query(&params)
+        .timeout(std::time::Duration::from_secs(
+            state.config.fetch_timeout.max(1),
+        ))
+        .send()
+        .await;
+    match resp {
+        Ok(r) => match r.json::<Value>().await {
+            Ok(data) => {
+                if let Some(arr) = data
+                    .get("result")
+                    .and_then(|r| r.get("data"))
+                    .and_then(Value::as_array)
+                {
+                    dfs.extend(arr.iter().cloned());
+                }
             }
-        };
-        let data: Value = match resp.json().await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(
-                    "考古: 股东历史接口失败 secucode={secucode} err={}",
-                    e.to_string().chars().take(80).collect::<String>()
-                );
-                continue;
-            }
-        };
-        if let Some(arr) = data
-            .get("result")
-            .and_then(|r| r.get("data"))
-            .and_then(Value::as_array)
-        {
-            out.extend(arr.iter().cloned());
-        }
+            Err(e) => tracing::warn!(
+                "考古: 股东历史接口失败 secucode={secucode} err={}",
+                e.to_string().chars().take(80).collect::<String>()
+            ),
+        },
+        Err(e) => tracing::warn!(
+            "考古: 股东历史接口失败 secucode={secucode} err={}",
+            e.to_string().chars().take(80).collect::<String>()
+        ),
     }
-    out
+    let mut normalized: Vec<Value> = Vec::new();
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    for r in dfs {
+        let holder = r
+            .get("HOLDER_NAME")
+            .map(|v| match v {
+                Value::String(x) => x.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if holder.is_empty() {
+            continue;
+        }
+        let hold_amount = match r.get("HOLD_NUM") {
+            Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+            Some(Value::String(x)) => x.trim().parse::<f64>().unwrap_or(0.0),
+            Some(Value::Null) | None => 0.0,
+            _ => 0.0,
+        } / 10000.0;
+        let end_raw: String = r
+            .get("END_DATE")
+            .map(|v| match v {
+                Value::String(x) => x.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default()
+            .chars()
+            .take(10)
+            .collect::<String>()
+            .replace('-', "");
+        if end_raw.len() != 8 || !end_raw.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if !seen.insert((holder.clone(), end_raw.clone())) {
+            continue;
+        }
+        normalized.push(json!({
+            "HOLDER_NAME": holder,
+            "end_date": end_raw,
+            "hold_amount": hold_amount,
+        }));
+    }
+    normalized
 }
 
 /// 标准化名称：全角括号转半角，去空格（对齐 `_normalize_name`）。
@@ -130,7 +171,17 @@ pub fn is_match(api_name: &str, target_name: &str) -> bool {
     if n_api == n_target {
         return true;
     }
-    n_api.contains(&n_target) || n_target.contains(&n_api)
+    if n_api.is_empty() || n_target.is_empty() {
+        return false;
+    }
+    let (shorter, longer) = if n_api.chars().count() <= n_target.chars().count() {
+        (n_api.as_str(), n_target.as_str())
+    } else {
+        (n_target.as_str(), n_api.as_str())
+    };
+    longer.contains(shorter)
+        && shorter.chars().count() >= 6
+        && longer.chars().count() - shorter.chars().count() <= 4
 }
 
 /// 某股票的全部历史日K线（trade_date, amount, volume）。
@@ -334,14 +385,20 @@ pub fn calc_single_holder_adj(
     (hist_cost, first_buy_date, last_shares, total_cost_amt)
 }
 
+const TRACE_REV: &str = "2";
+const TRACE_REV_KEY: &str = "nt_history_trace_rev";
+
 pub async fn needs_basis_upgrade(state: &AppState) -> bool {
-    match db::count(
-        &state.db,
-        "SELECT COUNT(*) FROM nt_history_cost WHERE basis_date IS NULL",
-        &[],
-    )
-    .await
+    if db::get_meta(&state.db, TRACE_REV_KEY)
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(TRACE_REV)
     {
+        return false;
+    }
+    match db::count(&state.db, "SELECT COUNT(*) FROM nt_history_cost", &[]).await {
         Ok(n) => n > 0,
         Err(_) => false,
     }
@@ -359,6 +416,9 @@ pub async fn save_history_cost(
     first_buy_date: &str,
     basis_date: &str,
 ) -> AppResult<()> {
+    if crate::codes::is_bj_ts_code(code) {
+        return Ok(());
+    }
     let mut row = RowMap::new();
     row.insert("ts_code".into(), Value::from(code));
     row.insert("holder_name".into(), Value::from(holder_name));
@@ -438,10 +498,15 @@ pub fn group_by_holder(rows: &[Value]) -> Vec<(String, Vec<Value>)> {
 /// 与 Python `_fetch_history_holders` 的标准化完全一致（Q-015 同步修复两端）。
 pub fn api_row_to_rowmap(v: &Value) -> RowMap {
     let mut m = RowMap::new();
-    let end_raw: String = v
-        .get("END_DATE")
+    // 兼容归一化后的接口行（fetch_history_holders 已产出 end_date/hold_amount 万股）
+    // 与原始东财 API 行（END_DATE/HOLD_NUM 股）。
+    let raw_end = v
+        .get("end_date")
         .and_then(Value::as_str)
-        .unwrap_or("")
+        .filter(|s| !s.is_empty())
+        .or_else(|| v.get("END_DATE").and_then(Value::as_str))
+        .unwrap_or("");
+    let end_raw: String = raw_end
         .chars()
         .take(10)
         .collect::<String>()
@@ -452,12 +517,21 @@ pub fn api_row_to_rowmap(v: &Value) -> RowMap {
         String::new()
     };
     m.insert("end_date".into(), Value::from(end));
-    let hold_raw = match v.get("HOLD_NUM") {
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
-        _ => 0.0,
+    let hold = if let Some(v) = v.get("hold_amount") {
+        match v {
+            Value::Number(n) => n.as_f64().unwrap_or(0.0),
+            Value::String(s) => s.trim().parse::<f64>().unwrap_or(0.0),
+            _ => 0.0,
+        }
+    } else {
+        let hold_raw = match v.get("HOLD_NUM") {
+            Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+            Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
+            _ => 0.0,
+        };
+        hold_raw / 10000.0
     };
-    m.insert("hold_amount".into(), serde_json::json!(hold_raw / 10000.0));
+    m.insert("hold_amount".into(), serde_json::json!(hold));
     m
 }
 
@@ -483,16 +557,22 @@ pub fn match_api_rows(api_rows: &[Value], target_holders: &[String]) -> Vec<Valu
 /// 执行持仓考古批处理（对齐 `run_history_trace`）。
 pub async fn run_history_trace(state: &AppState, mode: &str) -> AppResult<Value> {
     let sql = if mode == "full" {
-        "SELECT DISTINCT ts_code, holder_name FROM nt_shareholders"
+        "SELECT DISTINCT ts_code, holder_name FROM nt_shareholders WHERE report_type='TOP10'"
     } else {
         "SELECT DISTINCT s.ts_code, s.holder_name FROM nt_shareholders s \
          LEFT JOIN nt_history_cost h ON s.ts_code = h.ts_code AND s.holder_name = h.holder_name \
-         WHERE h.hist_cost IS NULL OR h.hist_cost = 0 OR h.basis_date IS NULL"
+         WHERE s.report_type = 'TOP10' \
+           AND (h.hist_cost IS NULL OR h.hist_cost = 0 OR h.basis_date IS NULL)"
     };
-    let rows = db::fetch_all(&state.db, sql, &[]).await?;
+    let raw_rows = db::fetch_all(&state.db, sql, &[]).await?;
+    let rows: Vec<RowMap> = raw_rows
+        .into_iter()
+        .filter(|r| !crate::codes::is_bj_ts_code(str_(r, "ts_code")))
+        .collect();
     if rows.is_empty() {
         tracing::info!("考古: 无待处理任务");
-        return Ok(json!({"status": "done", "processed": 0, "mode": mode}));
+        let _ = db::set_meta(&state.db, TRACE_REV_KEY, TRACE_REV).await;
+        return Ok(json!({"status": "done", "processed": 0, "failed": 0, "mode": mode}));
     }
 
     let mut code_to_holders: HashMap<String, Vec<String>> = HashMap::new();
@@ -505,6 +585,7 @@ pub async fn run_history_trace(state: &AppState, mode: &str) -> AppResult<Value>
     let mut codes: Vec<String> = code_to_holders.keys().cloned().collect();
     codes.sort();
     let mut total_processed = 0i64;
+    let mut failed_codes = 0i64;
     tracing::info!(
         "考古: 开始 {mode} 模式，涉及 {} 只票，{} 条记录",
         codes.len(),
@@ -516,6 +597,7 @@ pub async fn run_history_trace(state: &AppState, mode: &str) -> AppResult<Value>
         let market_rows = get_market_data(state, code).await;
         if market_rows.is_empty() {
             tracing::warn!("考古: SKIP {code} 无日线数据");
+            failed_codes += 1;
             continue;
         }
         let code6 = code.split('.').next().unwrap_or(code);
@@ -540,12 +622,14 @@ pub async fn run_history_trace(state: &AppState, mode: &str) -> AppResult<Value>
         let api_rows = fetch_history_holders(state, &secucode).await;
         if api_rows.is_empty() {
             tracing::warn!("考古: SKIP {code} 无股东历史数据");
+            failed_codes += 1;
             continue;
         }
         let target_holders = code_to_holders.get(code).cloned().unwrap_or_default();
         let matched = match_api_rows(&api_rows, &target_holders);
         if matched.is_empty() {
             tracing::warn!("考古: SKIP {code} 无匹配机构");
+            failed_codes += 1;
             continue;
         }
         for (holder_name, group) in group_by_holder(&matched) {
@@ -578,10 +662,12 @@ pub async fn run_history_trace(state: &AppState, mode: &str) -> AppResult<Value>
             }
         }
     }
-    tracing::info!("考古: 完成，处理 {total_processed} 条成本档案");
+    let _ = db::set_meta(&state.db, TRACE_REV_KEY, TRACE_REV).await;
+    tracing::info!("考古: 完成，处理 {total_processed} 条成本档案（跳过 {failed_codes} 只票）");
     Ok(json!({
         "status": "done",
         "processed": total_processed,
+        "failed": failed_codes,
         "mode": mode,
         "total_records": rows.len(),
     }))
@@ -614,6 +700,20 @@ mod tests {
     }
 
     #[test]
+    fn api_row_conversion_accepts_raw_and_normalized_shapes() {
+        let raw =
+            json!({"END_DATE":"2024-01-03 00:00:00","HOLD_NUM":100000,"HOLDER_NAME":"测试机构"});
+        let norm = json!({"end_date":"20240103","hold_amount":10.0,"HOLDER_NAME":"测试机构"});
+        let a = api_row_to_rowmap(&raw);
+        let b = api_row_to_rowmap(&norm);
+        for k in ["end_date", "hold_amount"] {
+            assert_eq!(a.get(k), b.get(k));
+        }
+        assert_eq!(a.get("end_date"), Some(&json!("20240103")));
+        assert_eq!(a.get("hold_amount"), Some(&json!(10.0)));
+    }
+
+    #[test]
     fn normalize_and_match_match_oracle() {
         assert_eq!(
             normalize_name(" 全国社保基金（一一一）组合 "),
@@ -628,7 +728,8 @@ mod tests {
             "中央汇金资产管理有限责任公司",
             "中央汇金资产管理有限责任公司"
         ));
-        assert!(is_match("中央汇金资产管理有限责任公司", "汇金资产"));
+        assert!(!is_match("中央汇金资产管理有限责任公司", "汇金资产"));
+        assert_eq!(get_secucode("920001"), "920001.BJ");
     }
 
     #[test]

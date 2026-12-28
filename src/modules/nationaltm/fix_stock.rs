@@ -22,6 +22,9 @@ pub async fn run_repair(state: &AppState) -> AppResult<Value> {
     let mut fixed = 0i64;
 
     for code in &targets {
+        if crate::codes::is_bj_ts_code(code) {
+            continue;
+        }
         let secucode = get_secucode(code);
         let market_rows = get_market_data(state, code).await;
         if market_rows.is_empty() {

@@ -36,12 +36,13 @@ pub async fn get_pool(
     end: &str,
 ) -> AppResult<Vec<RowMap>> {
     let table = pool_table(kind);
-    db::fetch_all(
+    let rows = db::fetch_all(
         pool,
         &format!("SELECT * FROM {table} WHERE date BETWEEN ? AND ? ORDER BY date, code"),
         &[DbVal::text(start), DbVal::text(end)],
     )
-    .await
+    .await?;
+    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
 }
 
 pub async fn get_pool_dates(pool: &AnyPool, kind: &str) -> AppResult<Vec<String>> {
@@ -64,6 +65,9 @@ pub async fn get_kline(
     start: &str,
     end: &str,
 ) -> AppResult<Vec<RowMap>> {
+    if crate::codes::is_bj_code(code) {
+        return Ok(vec![]);
+    }
     db::fetch_all(
         pool,
         "SELECT * FROM daily_kline WHERE code = ? AND date BETWEEN ? AND ? ORDER BY date",
@@ -73,6 +77,9 @@ pub async fn get_kline(
 }
 
 pub async fn get_kline_last_date(pool: &AnyPool, code: &str) -> AppResult<Option<String>> {
+    if crate::codes::is_bj_code(code) {
+        return Ok(None);
+    }
     db::fetch_scalar_str(
         pool,
         "SELECT date FROM daily_kline WHERE code = ? ORDER BY date DESC LIMIT 1",
@@ -86,6 +93,9 @@ pub async fn get_kline_last_before(
     code: &str,
     end: &str,
 ) -> AppResult<Option<String>> {
+    if crate::codes::is_bj_code(code) {
+        return Ok(None);
+    }
     db::fetch_scalar_str(
         pool,
         "SELECT date FROM daily_kline WHERE code = ? AND date <= ? ORDER BY date DESC LIMIT 1",
@@ -105,6 +115,7 @@ pub async fn delete_kline_year(pool: &AnyPool, year: i32) -> AppResult<u64> {
         ],
     )
     .await?;
+    crate::modules::data_admin::invalidate_kline_cache();
     let _ = db::refresh_kline_year_stat(pool).await;
     Ok(n)
 }
@@ -416,7 +427,11 @@ pub async fn save_pool(
     rows: &[RowMap],
     keys: &[&str],
 ) -> AppResult<usize> {
-    db::upsert_many(pool, table, rows, keys).await
+    let rows = crate::codes::drop_bj_rows(rows.to_vec(), &["code"]);
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    db::upsert_many(pool, table, &rows, keys).await
 }
 
 // ---------------------------------------------------------------- 快照
@@ -431,12 +446,13 @@ pub async fn snapshot_exists(pool: &AnyPool, d: &str) -> AppResult<bool> {
 }
 
 pub async fn get_snapshot(pool: &AnyPool, d: &str) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    let rows = db::fetch_all(
         pool,
         "SELECT * FROM market_snapshot WHERE date = ? ORDER BY code",
         &[DbVal::text(d)],
     )
-    .await
+    .await?;
+    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
 }
 
 pub async fn get_snapshot_dates(pool: &AnyPool) -> AppResult<Vec<String>> {
@@ -456,6 +472,7 @@ pub async fn latest_snapshot_by_codes(
     pool: &AnyPool,
     codes: &[String],
 ) -> AppResult<std::collections::HashMap<String, RowMap>> {
+    let codes: Vec<String> = crate::codes::drop_bj_codes(codes.iter().cloned());
     if codes.is_empty() {
         return Ok(Default::default());
     }
@@ -480,8 +497,9 @@ pub async fn latest_snapshot_by_codes(
 
 // ---------------------------------------------------------------- 快照保存
 pub async fn save_snapshot(pool: &AnyPool, d: &str, rows: &[RowMap]) -> AppResult<usize> {
+    let rows = crate::codes::drop_bj_rows(rows.to_vec(), &["code"]);
     let mut mapped = Vec::with_capacity(rows.len());
-    for r in rows {
+    for r in &rows {
         let mut m = RowMap::new();
         m.insert("date".into(), json!(d));
         m.insert("code".into(), r.get("code").cloned().unwrap_or(Value::Null));
@@ -505,7 +523,7 @@ pub async fn save_snapshot(pool: &AnyPool, d: &str, rows: &[RowMap]) -> AppResul
 
 /// 最近 N 日 kline 的收盘价序列（升序，按复权因子换算为前复权；对齐源 `_recent_closes`）。
 pub async fn recent_closes(pool: &AnyPool, code: &str, n: i64) -> AppResult<Vec<f64>> {
-    if n <= 0 {
+    if n <= 0 || crate::codes::is_bj_code(code) {
         return Ok(vec![]);
     }
     let rows = db::fetch_all(
@@ -539,7 +557,7 @@ pub async fn kline_recent_ma(pool: &AnyPool, code: &str, periods: &[usize]) -> A
     for &p in periods {
         let v = if closes.len() >= p && p > 0 {
             let s: f64 = closes[closes.len() - p..].iter().sum();
-            Some(crate::modules::common::py_round(s / p as f64, 2))
+            Some(crate::modules::common::py_round(s / p as f64, 3))
         } else {
             None
         };
@@ -568,9 +586,62 @@ pub async fn kline_recent_pct(pool: &AnyPool, code: &str, days: &[usize]) -> App
         } else {
             None
         };
-        out.insert(format!("pct{d}"), v.map(Value::from).unwrap_or(Value::Null));
+        out.insert(
+            format!("pct_{d}"),
+            v.map(Value::from).unwrap_or(Value::Null),
+        );
     }
     Ok(out)
+}
+
+/// 一次读取同时算 MA 与区间涨幅（对齐 `store.kline_recent_ma_pct`）。
+pub async fn kline_recent_ma_pct(
+    pool: &AnyPool,
+    code: &str,
+    periods: &[usize],
+    days: &[usize],
+) -> AppResult<(RowMap, RowMap)> {
+    let need = periods
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(0)
+        .max(days.iter().copied().max().unwrap_or(0) + 1) as i64;
+    let closes = recent_closes(pool, code, need).await?;
+    let mut ma = RowMap::new();
+    for &p in periods {
+        let v = if p > 0 && closes.len() >= p {
+            Some(crate::modules::common::py_round(
+                closes[closes.len() - p..].iter().sum::<f64>() / p as f64,
+                3,
+            ))
+        } else {
+            None
+        };
+        ma.insert(format!("ma{p}"), v.map(Value::from).unwrap_or(Value::Null));
+    }
+    let mut pct = RowMap::new();
+    for &d in days {
+        let v = if d > 0 && closes.len() > d {
+            let last = closes[closes.len() - 1];
+            let prev = closes[closes.len() - 1 - d];
+            if prev != 0.0 {
+                Some(crate::modules::common::py_round(
+                    (last - prev) / prev * 100.0,
+                    2,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        pct.insert(
+            format!("pct_{d}"),
+            v.map(Value::from).unwrap_or(Value::Null),
+        );
+    }
+    Ok((ma, pct))
 }
 
 /// 本地无日 K 时的最小补抓（腾讯 fqkline 兜底源，对齐 `fetcher._tx_fqkline` + `ensure_kline`）。
@@ -583,10 +654,11 @@ pub async fn fetch_kline_tx_rows(
     start: chrono::NaiveDate,
     end: chrono::NaiveDate,
 ) -> AppResult<Vec<RowMap>> {
+    if crate::codes::is_bj_code(code) {
+        return Ok(vec![]);
+    }
     let prefix = if code.starts_with('6') || code.starts_with('5') || code.starts_with('9') {
         "sh"
-    } else if code.starts_with('4') || code.starts_with('8') || code.starts_with("92") {
-        "bj"
     } else {
         "sz"
     };
@@ -660,12 +732,21 @@ pub async fn ensure_kline_tx(
     start: chrono::NaiveDate,
     end: chrono::NaiveDate,
 ) -> AppResult<usize> {
+    if crate::codes::is_bj_code(code) {
+        return Ok(0);
+    }
     let rows = fetch_kline_tx_rows(http, code, start, end).await?;
     let n = rows.len();
     if n > 0 {
-        db::upsert_many(pool, "daily_kline", &rows, &["code", "date"]).await?;
+        save_daily_kline(pool, &rows).await?;
     }
-    if let Err(e) = crate::factor::sync_adj_factor(http, pool, code, false).await {
+    let today = crate::time::now_cn().format("%Y%m%d").to_string();
+    let force = load_factor_series(pool, &[code.to_string()])
+        .await
+        .ok()
+        .and_then(|m| m.get(code).map(|s| s.latest_date() == today))
+        .unwrap_or(false);
+    if let Err(e) = crate::factor::sync_adj_factor(http, pool, code, force).await {
         eprintln!(
             "[factor] ensure_kline 同步复权因子失败 {code}: {}",
             e.message()
@@ -676,7 +757,8 @@ pub async fn ensure_kline_tx(
 
 /// 股票池全量（对齐 `store.get_stock_list`：`SELECT * FROM stock_list`）。
 pub async fn get_stock_list(pool: &AnyPool) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(pool, "SELECT * FROM stock_list", &[]).await
+    let rows = db::fetch_all(pool, "SELECT * FROM stock_list", &[]).await?;
+    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
 }
 
 // ================================================================ 复权因子与价格口径（对齐 app/data/store.py）
@@ -775,6 +857,9 @@ pub async fn replace_adj_factors(
     events: &[(String, f64)],
     source: &str,
 ) -> AppResult<usize> {
+    if crate::codes::is_bj_code(code) {
+        return Ok(0);
+    }
     let norm = FactorSeries::new(events);
     let now = crate::time::now_cn()
         .format("%Y-%m-%d %H:%M:%S")
@@ -801,14 +886,15 @@ pub async fn replace_adj_factors(
         ]));
         n += 1;
     }
-    db::execute(
+    db::replace_rows(
         pool,
         "DELETE FROM adj_factor WHERE code = ?",
         &[DbVal::text(code)],
+        "adj_factor",
+        &rows,
+        &["code", "date"],
     )
     .await?;
-    db::upsert_many(pool, "adj_factor", &rows, &["code", "date"]).await?;
-    let _ = n;
     Ok(n)
 }
 
@@ -818,7 +904,7 @@ pub async fn load_factor_series(
 ) -> AppResult<std::collections::HashMap<String, FactorSeries>> {
     let mut wanted: Vec<String> = Vec::new();
     for c in codes {
-        if !c.is_empty() && !wanted.contains(c) {
+        if !c.is_empty() && !crate::codes::is_bj_code(c) && !wanted.contains(c) {
             wanted.push(c.clone());
         }
     }
@@ -887,10 +973,13 @@ pub async fn adj_factor_synced_on(pool: &AnyPool, code: &str) -> AppResult<Strin
 }
 
 pub async fn save_daily_kline(pool: &AnyPool, rows: &[RowMap]) -> AppResult<usize> {
+    let rows = crate::codes::drop_bj_rows(rows.to_vec(), &["code"]);
     if rows.is_empty() {
         return Ok(0);
     }
-    db::upsert_many(pool, "daily_kline", rows, &["code", "date"]).await
+    let n = db::upsert_many(pool, "daily_kline", &rows, &["code", "date"]).await?;
+    crate::modules::data_admin::invalidate_kline_cache();
+    Ok(n)
 }
 
 pub async fn prev_raw_bar(
@@ -912,12 +1001,7 @@ pub async fn prev_raw_bars(
     codes: &[String],
     before_date: &str,
 ) -> AppResult<std::collections::HashMap<String, RowMap>> {
-    let mut uniq: Vec<String> = Vec::new();
-    for c in codes {
-        if !uniq.contains(c) {
-            uniq.push(c.clone());
-        }
-    }
+    let uniq: Vec<String> = crate::codes::drop_bj_codes(codes.iter().cloned());
     let mut out = std::collections::HashMap::new();
     if uniq.is_empty() {
         return Ok(out);
@@ -1074,12 +1158,7 @@ pub async fn get_klines_many_adjust(
         .map_err(crate::error::AppError::bad_request)?;
     let mut out: std::collections::HashMap<String, std::collections::BTreeMap<String, RowMap>> =
         std::collections::HashMap::new();
-    let mut uniq: Vec<String> = Vec::new();
-    for c in codes {
-        if !uniq.contains(c) {
-            uniq.push(c.clone());
-        }
-    }
+    let uniq: Vec<String> = crate::codes::drop_bj_codes(codes.iter().cloned());
     for c in &uniq {
         out.entry(c.clone()).or_default();
     }
@@ -1151,12 +1230,7 @@ pub async fn get_kline_series_many_adjust(
     }
     let col_sql = want.join(",");
     let mut out: std::collections::HashMap<String, Vec<RowMap>> = std::collections::HashMap::new();
-    let mut uniq: Vec<String> = Vec::new();
-    for c in codes {
-        if !uniq.contains(c) {
-            uniq.push(c.clone());
-        }
-    }
+    let uniq: Vec<String> = crate::codes::drop_bj_codes(codes.iter().cloned());
     for c in &uniq {
         out.entry(c.clone()).or_default();
     }

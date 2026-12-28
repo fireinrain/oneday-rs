@@ -1,6 +1,7 @@
 //! 组合相关 SQL（对齐 `app/data/store.py` 的 portfolio 段）。
+use crate::codes::{drop_bj_rows, is_bj_code, BJ_REJECT};
 use crate::db::{self, DbVal, RowMap};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::time::now_cn;
 
@@ -10,7 +11,7 @@ fn iso_now() -> String {
 
 /// 股票池模糊搜索：代码前缀 / 名称包含。
 pub async fn search_stock_list(state: &AppState, q: &str, limit: i64) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    let rows = db::fetch_all(
         &state.db,
         "SELECT code, name FROM stock_list WHERE code LIKE ? OR name LIKE ? ORDER BY code LIMIT ?",
         &[
@@ -19,7 +20,8 @@ pub async fn search_stock_list(state: &AppState, q: &str, limit: i64) -> AppResu
             DbVal::Int(limit),
         ],
     )
-    .await
+    .await?;
+    Ok(drop_bj_rows(rows, &["code"]))
 }
 
 pub async fn create_portfolio(state: &AppState, name: &str, capital: f64) -> AppResult<i64> {
@@ -129,12 +131,13 @@ pub async fn delete_portfolio(state: &AppState, pid: i64) -> AppResult<u64> {
 }
 
 pub async fn get_positions(state: &AppState, pid: i64) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    let rows = db::fetch_all(
         &state.db,
         "SELECT * FROM portfolio_position WHERE portfolio_id = ? ORDER BY id",
         &[DbVal::Int(pid)],
     )
-    .await
+    .await?;
+    Ok(drop_bj_rows(rows, &["code"]))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -148,6 +151,9 @@ pub async fn upsert_position(
     avg_cost: f64,
     frac_shares: f64,
 ) -> AppResult<()> {
+    if is_bj_code(code) {
+        return Err(AppError::bad_request(BJ_REJECT));
+    }
     let mut row = RowMap::new();
     row.insert("portfolio_id".into(), pid.into());
     row.insert("code".into(), code.into());
@@ -210,6 +216,9 @@ pub async fn add_trade(
     fee: f64,
     pnl: Option<f64>,
 ) -> AppResult<()> {
+    if is_bj_code(code) {
+        return Err(AppError::bad_request(BJ_REJECT));
+    }
     db::execute(
         &state.db,
         "INSERT INTO portfolio_trade (portfolio_id, code, name, side, date, price, shares, amount, fee, pnl, created_at) \
@@ -233,12 +242,13 @@ pub async fn add_trade(
 }
 
 pub async fn get_trades(state: &AppState, pid: i64) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    let rows = db::fetch_all(
         &state.db,
         "SELECT * FROM portfolio_trade WHERE portfolio_id = ? ORDER BY id ASC",
         &[DbVal::Int(pid)],
     )
-    .await
+    .await?;
+    Ok(drop_bj_rows(rows, &["code"]))
 }
 
 pub async fn save_nav(

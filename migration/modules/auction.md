@@ -80,3 +80,7 @@
   ```
   与 Rust 单测断言完全一致。
 - 真实 09:25~09:30 窗口的腾讯实时抓取（`upstream::fetch_call_auction_spot`）仍需真实交易时段验证，已记录为 Q-002/时间窗口依赖。
+
+
+## 2026-12-28 最新 Python `bd971dc0` 对齐
+- 快照特征与验证改用 `get_klines_many_adjust` 读取带 `raw_*`/`ref_close` 的 qfq 序列，涨跌停锁判定使用 raw bar 与 Python fallback 链；采集/读路径/存储过滤北交所。

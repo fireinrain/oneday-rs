@@ -130,7 +130,9 @@ pub async fn save_call_auction_snapshot(state: &AppState, rows: &[RowMap]) -> Ap
                     .map(|x| !x.is_empty())
                     .unwrap_or(false)
             };
-            has("date") && has("code")
+            has("date")
+                && has("code")
+                && !crate::codes::is_bj_code(r.get("code").and_then(Value::as_str).unwrap_or(""))
         })
         .map(|r| {
             CA_COLS
@@ -166,12 +168,14 @@ pub async fn call_auction_dates(state: &AppState) -> AppResult<Vec<String>> {
 }
 
 pub async fn call_auction_rows(state: &AppState, date: &str) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    let mut rows = db::fetch_all(
         &state.db,
         "SELECT * FROM call_auction_snapshot WHERE date = ?",
         &[DbVal::text(date)],
     )
-    .await
+    .await?;
+    crate::codes::retain_non_bj_rows(&mut rows, &["code"]);
+    Ok(rows)
 }
 
 /// 多日快照（环比/5 日均量用），只取需要的列。
@@ -188,14 +192,16 @@ pub async fn call_auction_rows_for_dates(
     }
     let ph = vec!["?"; ds.len()].join(",");
     let binds: Vec<DbVal> = ds.iter().map(|d| DbVal::text((*d).clone())).collect();
-    db::fetch_all(
+    let mut rows = db::fetch_all(
         &state.db,
         &format!(
             "SELECT date, code, gap_pct, vol, amount, volume_ratio FROM call_auction_snapshot WHERE date IN ({ph})"
         ),
         &binds,
     )
-    .await
+    .await?;
+    crate::codes::retain_non_bj_rows(&mut rows, &["code"]);
+    Ok(rows)
 }
 
 pub async fn save_call_auction_daily_stat(state: &AppState, rows: &[RowMap]) -> AppResult<usize> {

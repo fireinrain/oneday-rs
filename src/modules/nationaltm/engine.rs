@@ -61,50 +61,38 @@ pub fn match_tag_group(holder_name: &str) -> &'static str {
     "其他机构"
 }
 
-/// 多窗口 VWAP（按基准日复权折算 amount）：`VWAP(元/股) = adj_amount / (volume * 100)`。
-pub async fn get_multi_window_vwap(
-    state: &AppState,
+/// 读取某票全部原始日线（对齐 Python `_load_market_rows`）。
+pub async fn load_market_rows(state: &AppState, ts_code: &str) -> Vec<RowMap> {
+    db::fetch_all(
+        &state.db,
+        "SELECT trade_date, amount, volume FROM nt_market_data WHERE ts_code = ? ORDER BY trade_date",
+        &[DbVal::text(ts_code)],
+    )
+    .await
+    .unwrap_or_default()
+}
+
+/// 基于预加载行情/因子序列计算多窗口 VWAP（对齐 Python `get_multi_window_vwap` 缓存参数）。
+pub fn get_multi_window_vwap_preloaded(
     ts_code: &str,
     end_date: &str,
-) -> AppResult<HashMap<i64, f64>> {
+    series: &crate::adjust::FactorSeries,
+    latest_date: &str,
+    market_rows: &[RowMap],
+) -> HashMap<i64, f64> {
+    let _ = ts_code;
     let mut results: HashMap<i64, f64> = HashMap::new();
     for w in VWAP_WINDOWS {
         results.insert(w, 0.0);
     }
     let Ok(end) = NaiveDate::parse_from_str(end_date, "%Y%m%d") else {
-        return Ok(results);
+        return results;
     };
     let max_w = *VWAP_WINDOWS.iter().max().unwrap_or(&90);
     let start_all = (end - Duration::days(max_w)).format("%Y%m%d").to_string();
     let end_str = end.format("%Y%m%d").to_string();
-    let rows = match db::fetch_all(
-        &state.db,
-        "SELECT trade_date, amount, volume FROM nt_market_data WHERE ts_code = ? AND trade_date >= ? AND trade_date <= ? ORDER BY trade_date",
-        &[DbVal::text(ts_code), DbVal::text(&start_all), DbVal::text(&end_str)],
-    ).await {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("多窗口 VWAP 计算异常 code={ts_code} err={}", e.message().chars().take(80).collect::<String>());
-            return Ok(results);
-        }
-    };
-    let code6 = ts_code.split('.').next().unwrap_or(ts_code);
-    let series = crate::store::load_factor_series(&state.db, &[code6.to_string()])
-        .await
-        .ok()
-        .and_then(|mut m| m.remove(code6))
-        .unwrap_or_default();
-    let latest_date = db::fetch_scalar_str(
-        &state.db,
-        "SELECT MAX(trade_date) FROM nt_market_data WHERE ts_code = ?",
-        &[DbVal::text(ts_code)],
-    )
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or_default();
     let basis = if !latest_date.is_empty() {
-        latest_date.clone()
+        latest_date.to_string()
     } else {
         end_str.clone()
     };
@@ -113,7 +101,7 @@ pub async fn get_multi_window_vwap(
         let start = (end - Duration::days(w)).format("%Y%m%d").to_string();
         let mut amt_sum = 0.0f64;
         let mut vol_sum = 0.0f64;
-        for r in &rows {
+        for r in market_rows {
             let td = str_(r, "trade_date");
             if td >= start.as_str() && td <= end_str.as_str() {
                 let amt = opt_num(r, "amount").unwrap_or(0.0);
@@ -131,7 +119,39 @@ pub async fn get_multi_window_vwap(
         };
         results.insert(w, vwap);
     }
-    Ok(results)
+    let _ = start_all;
+    results
+}
+
+/// 多窗口 VWAP（按基准日复权折算 amount）：兼容未预加载调用。
+pub async fn get_multi_window_vwap(
+    state: &AppState,
+    ts_code: &str,
+    end_date: &str,
+) -> AppResult<HashMap<i64, f64>> {
+    let market_rows = load_market_rows(state, ts_code).await;
+    let code6 = ts_code.split('.').next().unwrap_or(ts_code);
+    let series = crate::store::load_factor_series(&state.db, &[code6.to_string()])
+        .await
+        .ok()
+        .and_then(|mut m| m.remove(code6))
+        .unwrap_or_default();
+    let latest_date = db::fetch_scalar_str(
+        &state.db,
+        "SELECT MAX(trade_date) FROM nt_market_data WHERE ts_code = ?",
+        &[DbVal::text(ts_code)],
+    )
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    Ok(get_multi_window_vwap_preloaded(
+        ts_code,
+        end_date,
+        &series,
+        &latest_date,
+        &market_rows,
+    ))
 }
 
 fn to_latest_basis(
@@ -302,9 +322,10 @@ pub async fn run_analysis(state: &AppState) -> AppResult<Value> {
     let mut hist_conf: HashMap<(String, String), String> = HashMap::new();
     let mut first_dates: HashMap<(String, String), String> = HashMap::new();
     let mut hist_basis: HashMap<(String, String), String> = HashMap::new();
+    let mut calc_dates: HashMap<(String, String), String> = HashMap::new();
     if let Ok(rows) = db::fetch_all(
         &state.db,
-        "SELECT ts_code, holder_name, hist_cost, first_buy_date, basis_date FROM nt_history_cost",
+        "SELECT ts_code, holder_name, hist_cost, first_buy_date, basis_date, calc_date FROM nt_history_cost",
         &[],
     )
     .await
@@ -333,21 +354,32 @@ pub async fn run_analysis(state: &AppState) -> AppResult<Value> {
             }
             if let Some(f) = r.get("first_buy_date").and_then(Value::as_str) {
                 if !f.is_empty() {
-                    first_dates.insert(key, f.to_string());
+                    first_dates.insert(key.clone(), f.to_string());
+                }
+            }
+            if let Some(cd) = r.get("calc_date").and_then(Value::as_str) {
+                if !cd.is_empty() {
+                    let s10: String = cd.chars().take(10).collect();
+                    calc_dates.insert(key, s10.replace('-', ""));
                 }
             }
         }
     }
 
     // 3. 股东数据
-    let rows = db::fetch_all(
+    let raw_rows = db::fetch_all(
         &state.db,
         "SELECT s.*, b.name FROM nt_shareholders s \
          LEFT JOIN nt_stock_basic b ON s.ts_code = b.ts_code \
+         WHERE s.report_type = 'TOP10' \
          ORDER BY s.ts_code, s.holder_name, s.end_date",
         &[],
     )
     .await?;
+    let rows: Vec<RowMap> = raw_rows
+        .into_iter()
+        .filter(|r| !crate::codes::is_bj_ts_code(str_(r, "ts_code")))
+        .collect();
     if rows.is_empty() {
         tracing::warn!("无股东数据，跳过分析");
         return Ok(json!({"status": "empty", "rows": 0}));
@@ -355,6 +387,7 @@ pub async fn run_analysis(state: &AppState) -> AppResult<Value> {
 
     // 4. 按 (ts_code, holder_name) 分组（保持首次出现的顺序）
     let mut order: Vec<(String, String)> = Vec::new();
+    let mut market_cache: HashMap<String, Vec<RowMap>> = HashMap::new();
     let mut grouped: HashMap<(String, String), Vec<RowMap>> = HashMap::new();
     for r in rows.iter() {
         let key = (
@@ -465,13 +498,8 @@ pub async fn run_analysis(state: &AppState) -> AppResult<Value> {
                 .get(&key)
                 .cloned()
                 .or_else(|| first_dates.get(&key).cloned())
-                .unwrap_or_else(|| {
-                    if latest_d.is_empty() {
-                        end_date_str.to_string()
-                    } else {
-                        latest_d.clone()
-                    }
-                });
+                .or_else(|| calc_dates.get(&key).cloned())
+                .unwrap_or_else(|| end_date_str.to_string());
             let series = series_map.get(ts_code).cloned().unwrap_or_default();
             let hist_cost = if hist_cost_raw > 0.0 {
                 to_latest_basis(
@@ -488,9 +516,17 @@ pub async fn run_analysis(state: &AppState) -> AppResult<Value> {
                 0.0
             };
 
-            let window_vwap = get_multi_window_vwap(state, ts_code, end_date_str)
-                .await
-                .unwrap_or_default();
+            let window_vwap = {
+                let mr = market_cache.entry(ts_code.clone()).or_default();
+                let loaded = if mr.is_empty() {
+                    let rows = load_market_rows(state, ts_code).await;
+                    *mr = rows;
+                    mr.as_slice()
+                } else {
+                    mr.as_slice()
+                };
+                get_multi_window_vwap_preloaded(ts_code, end_date_str, &series, &latest_d, loaded)
+            };
             let w30 = window_vwap.get(&30).copied().unwrap_or(0.0);
             let w60 = window_vwap.get(&60).copied().unwrap_or(0.0);
             let w90 = window_vwap.get(&90).copied().unwrap_or(0.0);
@@ -655,13 +691,17 @@ pub async fn run_repair_analysis(state: &AppState) -> AppResult<Value> {
 }
 
 async fn repair_analysis_inner(state: &AppState) -> AppResult<i64> {
-    let rows = db::fetch_all(
+    let raw_rows = db::fetch_all(
         &state.db,
         "SELECT id, ts_code, holder_name, period_end, est_cost, curr_price \
          FROM nt_positions_analysis WHERE is_latest = 1",
         &[],
     )
     .await?;
+    let rows: Vec<RowMap> = raw_rows
+        .into_iter()
+        .filter(|r| !crate::codes::is_bj_ts_code(str_(r, "ts_code")))
+        .collect();
     let mut updated = 0i64;
     let mut tx = state.db.begin().await?;
     for r in &rows {

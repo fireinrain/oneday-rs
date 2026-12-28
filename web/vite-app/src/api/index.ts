@@ -601,6 +601,20 @@ export interface BackupJobState {
   backup_type?: 'snapshot' | 'logical'  // SQLite 文件快照 / MySQL·PostgreSQL 逻辑导出
 }
 
+export interface BjPurgeJobState {
+  task_id: string
+  status: 'running' | 'done' | 'failed'
+  finished: boolean
+  dry_run: boolean
+  deleted?: number
+  tables?: Record<string, number>
+  rebuilt_call_auction_days?: number
+  rebuilt_kline_year?: boolean
+  cache_cleared?: number
+  error?: string | null
+  created?: string
+}
+
 /** 下载进度。total 为 0 表示服务端/代理未给出 Content-Length（分块传输）。 */
 export interface BackupDownloadProgress {
   loaded: number
@@ -1744,6 +1758,13 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
     http.get(`/api/data/backup/${tid}`).then((r) => r.data as BackupJobState),
   backupCancel: (tid: string) =>
     http.post(`/api/data/backup/${tid}/cancel`).then((r) => r.data),
+  /** 北交所存量清理：dry_run=true 只统计各表将删行数（供二次确认），false 才真正删除 */
+  bjPurgeStart: (dryRun: boolean) =>
+    http.post('/api/data/bj-purge', null, { params: { dry_run: dryRun } }).then(
+      (r) => r.data as { task_id: string; status: string; dry_run?: boolean; message?: string },
+    ),
+  bjPurgePoll: (tid: string) =>
+    http.get(`/api/data/bj-purge/${tid}`).then((r) => r.data as BjPurgeJobState),
   /** 下载已完成的备份 zip。timeout=0：1GB+ 文件经公网传输可能远超默认 300s；
       token 走 Authorization 头，所以不能用 window.open（那会丢 token 拿 401）。
       服务端在响应发完后立即删除产物，下载失败不能重试，需重新点备份。

@@ -1,8 +1,8 @@
-//! 后台调度器（对齐原 `app/scheduler.py` 的 7 个后台循环，按模块迁移进度逐步接入）。
+//! 后台调度器（对齐 `app/scheduler.py` 的 9 个后台循环）。
 //!
-//! 已接入：集合竞价采集（09:26~09:29/20s）、热榜快照采集与每日清理、竞价快照每日清理、
-//! 可转债凌晨补扫（01:00 后）、按年回补（meta 开关轮询）。日更、代理池、国家队同步
-//! 依赖尚未迁移的模块，接入计划见 `migration/modules/*.md`。
+//! 集合竞价采集（09:26~09:29/20s）、热榜快照采集与每日清理、竞价快照每日清理、
+//! 可转债凌晨补扫（01:00 后）、按年回补（meta 开关轮询）、国家队每日同步、
+//! 代理池刷新、收盘日更、盘前复权因子刷新、问财策略订阅。
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -32,8 +32,8 @@ async fn active_factor_codes(state: &AppState) -> Vec<String> {
     let mut codes = std::collections::BTreeSet::new();
     if let Ok(rows) = crate::db::fetch_all(&state.db, "SELECT code FROM watchlist", &[]).await {
         for r in rows {
-            if let Some(c) = r.get("code").and_then(|v| v.as_str()) {
-                if !c.is_empty() {
+            if let Some(c) = r.get("code").and_then(Value::as_str) {
+                if !c.is_empty() && !crate::codes::is_bj_code(c) {
                     codes.insert(c.to_string());
                 }
             }
@@ -41,37 +41,37 @@ async fn active_factor_codes(state: &AppState) -> Vec<String> {
     }
     if let Ok(rows) = crate::db::fetch_all(
         &state.db,
-        "SELECT code FROM track_pool WHERE status IN ('watching','pulling_back','ready','entered')",
+        "SELECT code, status FROM track_pool WHERE status IN ('watching','pulling_back','ready','entered')",
         &[],
     )
     .await
     {
         for r in rows {
-            if let Some(c) = r.get("code").and_then(|v| v.as_str()) {
-                if !c.is_empty() {
+            if let Some(c) = r.get("code").and_then(Value::as_str) {
+                if !c.is_empty() && !crate::codes::is_bj_code(c) {
                     codes.insert(c.to_string());
                 }
             }
         }
     }
     if let Ok(rows) = crate::db::fetch_all(&state.db, "SELECT p.code FROM portfolio_position p JOIN portfolio pf ON p.portfolio_id = pf.id WHERE pf.status = 'active'", &[]).await {
-        for r in rows { if let Some(c) = r.get("code").and_then(|v| v.as_str()) { if !c.is_empty() { codes.insert(c.to_string()); } } }
+        for r in rows { if let Some(c) = r.get("code").and_then(Value::as_str) { if !c.is_empty() && !crate::codes::is_bj_code(c) { codes.insert(c.to_string()); } } }
     }
-    if let Ok(Some(last)) =
-        crate::db::fetch_scalar_str(&state.db, "SELECT MAX(date) FROM limit_up_pool", &[]).await
-    {
-        for table in ["limit_up_pool", "break_pool"] {
-            if let Ok(rows) = crate::db::fetch_all(
-                &state.db,
-                &format!("SELECT code FROM {table} WHERE date = ?"),
-                &[crate::db::DbVal::text(&last)],
-            )
-            .await
-            {
-                for r in rows {
-                    if let Some(c) = r.get("code").and_then(|v| v.as_str()) {
-                        if !c.is_empty() {
-                            codes.insert(c.to_string());
+    if let Ok(dates) = crate::store::trading_dates(&state.db).await {
+        if let Some(last) = dates.last() {
+            for table in ["limit_up_pool", "break_pool"] {
+                if let Ok(rows) = crate::db::fetch_all(
+                    &state.db,
+                    &format!("SELECT code FROM {table} WHERE date = ?"),
+                    &[crate::db::DbVal::text(last)],
+                )
+                .await
+                {
+                    for r in rows {
+                        if let Some(c) = r.get("code").and_then(|v| v.as_str()) {
+                            if !c.is_empty() && !crate::codes::is_bj_code(c) {
+                                codes.insert(c.to_string());
+                            }
                         }
                     }
                 }
@@ -81,44 +81,55 @@ async fn active_factor_codes(state: &AppState) -> Vec<String> {
     codes.into_iter().collect()
 }
 
+async fn refresh_active_factors(state: &AppState) -> usize {
+    let codes = active_factor_codes(state).await;
+    if codes.is_empty() {
+        return 0;
+    }
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let mut handles = Vec::new();
+    for c in codes {
+        let st = state.clone();
+        let sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let _p = sem.acquire().await.ok();
+            crate::factor::sync_adj_factor(&st.http, &st.db, &c, false)
+                .await
+                .unwrap_or(false)
+        }));
+    }
+    let mut ok = 0;
+    for h in handles {
+        if h.await.unwrap_or(false) {
+            ok += 1;
+        }
+    }
+    ok
+}
+
 async fn preopen_factor_loop(state: AppState) {
+    let mut done_date = String::new();
     loop {
         let now = crate::time::now_cn();
-        if (now.hour(), now.minute()) >= (9, 15) {
-            let today = now.format("%Y%m%d").to_string();
+        let today = now.format("%Y%m%d").to_string();
+        let weekday = chrono::Datelike::weekday(&now).num_days_from_monday();
+        if today != done_date && weekday < 5 && (now.hour(), now.minute()) >= (9, 15) {
             let is_open = crate::store::is_trading_day(&state.db, &today)
                 .await
                 .ok()
                 .flatten();
-            if is_open != Some(false)
+            if is_open == Some(true)
                 && get_fetch_meta(&state.db, &today, "factor_preopen")
                     .await
                     .ok()
                     .flatten()
                     .is_none()
             {
-                let codes = active_factor_codes(&state).await;
-                let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-                let mut handles = Vec::new();
-                for c in codes {
-                    let st = state.clone();
-                    let sem = sem.clone();
-                    handles.push(tokio::spawn(async move {
-                        let _p = sem.acquire().await.ok();
-                        crate::factor::sync_adj_factor(&st.http, &st.db, &c, false)
-                            .await
-                            .unwrap_or(false)
-                    }));
-                }
-                let mut ok = 0;
-                for h in handles {
-                    if h.await.unwrap_or(false) {
-                        ok += 1;
-                    }
-                }
+                let ok = refresh_active_factors(&state).await;
                 let _ = set_fetch_meta(&state.db, &today, "factor_preopen").await;
                 tracing::info!("盘前复权因子刷新完成 {today}：{ok} 只");
             }
+            done_date = today;
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
@@ -168,6 +179,13 @@ async fn nt_sync_loop(state: AppState) {
                 .flatten()
                 .is_some();
             if !done {
+                let running = crate::modules::data_admin::price_migrate::is_running();
+                let mode = crate::modules::nationaltm::nt_kline_mode(&state).await;
+                if running || mode != "raw" {
+                    tracing::info!("nt_sync: {today} 暂缓（价格口径迁移进行中）");
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    continue;
+                }
                 match crate::modules::nationaltm::fetch::sync_incremental(&state).await {
                     Ok(r) => {
                         if r.get("skipped").and_then(|v| v.as_bool()) == Some(true) {
@@ -205,6 +223,11 @@ async fn daily_loop(state: AppState) {
             .ok()
             .flatten();
         if trading != Some(false) && (now.hour(), now.minute()) >= (15, 25) {
+            if crate::modules::data_admin::price_migrate::is_running() {
+                tracing::info!("daily: 自动价格迁移进行中，{today} 日更暂缓 300 秒后再试");
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                continue;
+            }
             let mut status = match run_daily(&state, false).await {
                 Ok(v) => v.as_str().unwrap_or("retry").to_string(),
                 Err(e) => {
@@ -216,24 +239,44 @@ async fn daily_loop(state: AppState) {
                 attempts += 1;
                 tracing::info!("daily: 15 分钟后第 {attempts} 次重试（上限 3 次）");
                 tokio::time::sleep(Duration::from_secs(900)).await;
-                status = match run_light_only(&state).await {
-                    Ok(v) if v.as_array().map(|a| a.is_empty()).unwrap_or(false) => {
-                        "done".to_string()
+                let retoday = crate::time::now_cn().format("%Y%m%d").to_string();
+                let has_marker = get_fetch_meta(&state.db, &retoday, "daily")
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if !has_marker {
+                    status = match run_daily(&state, false).await {
+                        Ok(v) => v.as_str().unwrap_or("retry").to_string(),
+                        Err(e) => {
+                            tracing::warn!("daily: 重试异常：{e}");
+                            "retry".to_string()
+                        }
+                    };
+                    if status == "skipped" {
+                        break;
                     }
-                    _ => "retry".to_string(),
-                };
+                } else {
+                    status = match run_light_only(&state).await {
+                        Ok(v) if v.as_array().map(|a| a.is_empty()).unwrap_or(false) => {
+                            "done".to_string()
+                        }
+                        _ => "retry".to_string(),
+                    };
+                }
             }
             if status == "retry" {
                 tracing::error!("daily: 今日已重试 {attempts} 次仍失败，等次日增量补齐");
             }
             attempts = 0;
             // 睡到次日 15:25:10
-            let next_day = now.date_naive() + chrono::Duration::days(1);
+            let now_after = crate::time::now_cn();
+            let next_day = now_after.date_naive() + chrono::Duration::days(1);
             let next = next_day
                 .and_hms_opt(15, 25, 10)
                 .and_then(|n| crate::time::cn_tz().from_local_datetime(&n).single());
             let secs = next
-                .map(|n| (n - now).num_seconds().max(30))
+                .map(|n| (n - now_after).num_seconds().max(30))
                 .unwrap_or(86400);
             tokio::time::sleep(Duration::from_secs(secs as u64)).await;
         } else {
@@ -308,21 +351,6 @@ async fn hot_rank_loop(state: AppState) {
                     Err(e) => tracing::warn!("hot_rank: 快照清理失败：{e}"),
                 }
             }
-            // 该 25 分钟档已记录则跳过
-            let ts = crate::modules::hot_rank::rank::snapshot_ts();
-            let times = crate::modules::hot_rank::store::snapshot_times(&state)
-                .await
-                .unwrap_or_default();
-            if !times.contains(&ts) {
-                let res = crate::modules::hot_rank::rank::capture_snapshot(&state, 12).await;
-                tracing::info!(
-                    "hot_rank: {} 快照 ths={} dfcf={} tgb={}",
-                    res["ts"],
-                    res["ths"],
-                    res["dfcf"],
-                    res["tgb"]
-                );
-            }
             let pruned = get_fetch_meta(&state.db, &today, "call_auction_prune")
                 .await
                 .ok()
@@ -337,6 +365,23 @@ async fn hot_rank_loop(state: AppState) {
                     Err(e) => tracing::warn!("auction: {today} 快照清理失败：{e}"),
                 }
             }
+            // 该 25 分钟档已记录则跳过
+            let ts = crate::modules::hot_rank::rank::snapshot_ts();
+            let times = crate::modules::hot_rank::store::snapshot_times(&state)
+                .await
+                .unwrap_or_default();
+            if times.contains(&ts) {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                continue;
+            }
+            let res = crate::modules::hot_rank::rank::capture_snapshot(&state, 12).await;
+            tracing::info!(
+                "hot_rank: {} 快照 ths={} dfcf={} tgb={}",
+                res["ts"],
+                res["ths"],
+                res["dfcf"],
+                res["tgb"]
+            );
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
@@ -432,6 +477,16 @@ async fn backfill_loop(state: AppState) {
             .and_then(|x| x.parse::<i32>().ok())
             .unwrap_or(now_year);
         let years: Vec<i32> = (fr..=to).collect();
+        for y in &years {
+            let exists = crate::store::calendar_year_exists(&state.db, *y)
+                .await
+                .unwrap_or(false);
+            if !exists {
+                if let Err(e) = crate::calendar::fetch_and_save_calendar_year(&state, *y).await {
+                    tracing::warn!("backfill: {y} 交易日历拉取失败：{e}");
+                }
+            }
+        }
         let todo = backfill::pending_years(&state, &years, force)
             .await
             .unwrap_or_default();

@@ -3,6 +3,7 @@
 //! 抓取任务、日更控制与按年回补依赖尚未迁移的 `fetcher/backfill`，后续补充。
 pub mod backfill;
 pub mod backup;
+pub mod bj_purge;
 pub mod fetcher;
 pub mod health;
 pub mod price_migrate;
@@ -47,6 +48,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/data/backup/{task_id}", get(backup_status))
         .route("/api/data/backup/{task_id}/cancel", post(backup_cancel))
         .route("/api/data/backup/{task_id}/download", get(backup_download))
+        .route("/api/data/bj-purge", post(bj_purge_start))
+        .route("/api/data/bj-purge/{task_id}", get(bj_purge_status))
 }
 
 // ---------------------------------------------------------------- 池 / 状态
@@ -92,6 +95,12 @@ async fn pool(
 fn count_cache() -> &'static Mutex<Option<(Instant, i64, i64)>> {
     static C: OnceLock<Mutex<Option<(Instant, i64, i64)>>> = OnceLock::new();
     C.get_or_init(|| Mutex::new(None))
+}
+
+/// 日线写入/删除/迁移后立即失效 30 秒计数缓存（对齐 `db.invalidate_kline_stats`）。
+pub(crate) fn invalidate_kline_cache() {
+    let mut g = count_cache().lock().unwrap_or_else(|e| e.into_inner());
+    *g = None;
 }
 
 pub(crate) async fn kline_counts(state: &AppState) -> AppResult<(i64, i64)> {
@@ -1081,6 +1090,167 @@ async fn kline_worker(state: AppState, job_id: String, start: String, end: Strin
         j.current = String::new();
         j.finished = true;
     });
+}
+
+// ---------------------------------------------------------------- 北交所存量清理
+#[derive(Clone, Default)]
+struct BJPurgeState {
+    task_id: String,
+    status: String,
+    finished: bool,
+    dry_run: bool,
+    deleted: Option<i64>,
+    tables: Value,
+    rebuilt_call_auction_days: i64,
+    rebuilt_kline_year: bool,
+    cache_cleared: i64,
+    error: Option<String>,
+    created: String,
+}
+
+fn bj_cell() -> &'static Mutex<Option<BJPurgeState>> {
+    static B: OnceLock<Mutex<Option<BJPurgeState>>> = OnceLock::new();
+    B.get_or_init(|| Mutex::new(None))
+}
+
+fn read_bj() -> Option<BJPurgeState> {
+    bj_cell().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn update_bj(f: impl FnOnce(&mut BJPurgeState)) {
+    let mut g = bj_cell().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(st) = g.as_mut() {
+        f(st);
+    }
+}
+
+fn bj_public_state(st: &BJPurgeState) -> Value {
+    json!({
+        "task_id": st.task_id,
+        "status": if st.status.is_empty() { "running" } else { &st.status },
+        "finished": st.finished,
+        "dry_run": st.dry_run,
+        "deleted": st.deleted,
+        "tables": st.tables,
+        "rebuilt_call_auction_days": st.rebuilt_call_auction_days,
+        "rebuilt_kline_year": st.rebuilt_kline_year,
+        "cache_cleared": st.cache_cleared,
+        "error": st.error,
+        "created": st.created,
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct BJPurgeQuery {
+    #[serde(default)]
+    dry_run: Option<String>,
+}
+
+async fn bj_purge_start(
+    State(state): State<AppState>,
+    user: AuthUser,
+    crate::extract::ApiQuery(q): crate::extract::ApiQuery<BJPurgeQuery>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    if !user.0.is_super_admin() {
+        return Err(AppError::forbidden("权限不足"));
+    }
+    let dry_run =
+        crate::extract::pydantic_bool_opt("dry_run", q.dry_run.as_deref())?.unwrap_or(false);
+    if price_migrate::is_running() {
+        return Err(AppError::conflict("数据迁移进行中，请稍后再清理北交所数据"));
+    }
+    {
+        let mut g = bj_cell().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = g.as_ref() {
+            if !st.finished {
+                return Ok(success(json!({
+                    "task_id": st.task_id,
+                    "status": "running",
+                    "dry_run": st.dry_run,
+                    "message": "已有北交所清理任务在运行，请等待或沿用当前 task_id 轮询",
+                })));
+            }
+        }
+        let now = crate::time::now_cn();
+        let task_id = format!("bj{}", now.format("%Y%m%d%H%M%S"));
+        let created = now.to_rfc3339_opts(chrono::SecondsFormat::Micros, false);
+        g.replace(BJPurgeState {
+            task_id: task_id.clone(),
+            status: "running".into(),
+            finished: false,
+            dry_run,
+            deleted: None,
+            tables: json!({}),
+            rebuilt_call_auction_days: 0,
+            rebuilt_kline_year: false,
+            cache_cleared: 0,
+            error: None,
+            created,
+        });
+    }
+    let st = state.clone();
+    tokio::spawn(async move {
+        match bj_purge::purge(&st, dry_run).await {
+            Ok(res) => {
+                update_bj(|s| {
+                    s.finished = true;
+                    s.status = "done".into();
+                    s.deleted = Some(res.get("deleted").and_then(Value::as_i64).unwrap_or(0));
+                    s.tables = res.get("tables").cloned().unwrap_or_else(|| json!({}));
+                    s.dry_run = res
+                        .get("dry_run")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(dry_run);
+                    s.rebuilt_call_auction_days = res
+                        .get("rebuilt_call_auction_days")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    s.rebuilt_kline_year = res
+                        .get("rebuilt_kline_year")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    s.cache_cleared = res
+                        .get("cache_cleared")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                });
+            }
+            Err(e) => {
+                tracing::error!("北交所存量清理失败: {}", e.message());
+                let msg: String = e.message().chars().take(200).collect();
+                update_bj(|s| {
+                    s.finished = true;
+                    s.status = "failed".into();
+                    s.error = Some(msg);
+                });
+            }
+        }
+    });
+    let st = read_bj().unwrap_or_default();
+    Ok(success(json!({
+        "task_id": st.task_id,
+        "status": "running",
+        "dry_run": st.dry_run,
+    })))
+}
+
+async fn bj_purge_status(
+    State(_state): State<AppState>,
+    user: AuthUser,
+    crate::extract::ApiPath(task_id): crate::extract::ApiPath<String>,
+) -> AppResult<Json<Value>> {
+    user.require_perm("data:read")?;
+    if !user.0.is_super_admin() {
+        return Err(AppError::forbidden("权限不足"));
+    }
+    let Some(st) = read_bj() else {
+        return Err(AppError::not_found("task not found"));
+    };
+    if st.task_id != task_id {
+        return Err(AppError::not_found("task not found"));
+    }
+    Ok(success(bj_public_state(&st)))
 }
 
 #[cfg(test)]

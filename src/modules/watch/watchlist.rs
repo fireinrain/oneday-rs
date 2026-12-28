@@ -179,6 +179,15 @@ async fn list_watchlist(
             }
         }
     }
+    let codes: Vec<String> = items
+        .iter()
+        .filter_map(|i| i.get("code").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    // 先刷新自选票复权因子（失败不阻断列表），并共享同一份因子序列。
+    let _ = crate::factor::sync_adj_factors(&state.http, &state.db, &codes, 4).await;
+    let series_map = crate::store::load_factor_series(&state.db, &codes)
+        .await
+        .unwrap_or_default();
     if with_pct {
         for i in items.iter_mut() {
             let code = i
@@ -186,18 +195,22 @@ async fn list_watchlist(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            for (k, v) in range_data(&state, &code).await {
+            for (k, v) in range_data(&state, &code, series_map.get(&code)).await {
                 i.insert(k, v);
             }
         }
     }
-    attach_since_pct(&state, &mut items).await;
+    attach_since_pct(&state, &mut items, &series_map).await;
     Ok(success(
         json!({"items": items, "market_status": market_status()}),
     ))
 }
 
-async fn attach_since_pct(state: &AppState, items: &mut [RowMap]) {
+async fn attach_since_pct(
+    state: &AppState,
+    items: &mut [RowMap],
+    provided: &std::collections::HashMap<String, crate::adjust::FactorSeries>,
+) {
     let need: Vec<String> = items
         .iter()
         .filter(|i| {
@@ -219,6 +232,8 @@ async fn attach_since_pct(state: &AppState, items: &mut [RowMap]) {
         .collect();
     let series_map = if need.is_empty() {
         std::collections::HashMap::new()
+    } else if !provided.is_empty() {
+        provided.clone()
     } else {
         let codes: Vec<String> = items
             .iter()
@@ -276,6 +291,9 @@ async fn add_watchlist(
     let code = body.code.trim().to_string();
     if code.is_empty() || code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
         return Err(AppError::bad_request("code 必须为 6 位数字"));
+    }
+    if crate::codes::is_bj_code(&code) {
+        return Err(AppError::bad_request(crate::codes::BJ_REJECT));
     }
     let wid = add_one(&state, &code, body.name.trim(), &body.kind).await?;
     Ok(success(json!({"id": wid, "code": code})))
@@ -391,13 +409,9 @@ async fn quote(
     user.require_perm("watchlist:write")?;
     let kwargs = json!({"codes": q.codes});
     super::cached_ok(&state, "api:watchlist", "quote", kwargs, 5, || async {
-        let codes: Vec<String> = q
-            .codes
-            .split(',')
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(str::to_string)
-            .collect();
+        let codes = crate::codes::drop_bj_codes(
+            q.codes.split(',').map(str::trim).filter(|x| !x.is_empty()),
+        );
         if codes.is_empty() {
             return Ok(json!({"quotes": {}}));
         }
@@ -519,12 +533,13 @@ async fn remove_group_item(
 
 // ---------------------------------------------------------------- store
 async fn list_all(state: &AppState) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    let rows = db::fetch_all(
         &state.db,
         "SELECT * FROM watchlist ORDER BY sort_order, id",
         &[],
     )
-    .await
+    .await?;
+    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
 }
 
 async fn add_one(state: &AppState, code: &str, name: &str, kind: &str) -> AppResult<i64> {
@@ -690,6 +705,10 @@ async fn import_all(
         let name = name.trim().to_string();
         if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
             invalid.push(json!({"code": code, "reason": "代码须为 6 位数字"}));
+            return None;
+        }
+        if crate::codes::is_bj_code(&code) {
+            invalid.push(json!({"code": code, "reason": "不支持北交所股票（4/8/92 开头）"}));
             return None;
         }
         match names.get_mut(&code) {
@@ -981,9 +1000,21 @@ async fn kline_recent_ma_pct(state: &AppState, code: &str) -> AppResult<(RowMap,
     Ok((ma, pct))
 }
 
+fn factor_sig(series: Option<&crate::adjust::FactorSeries>) -> String {
+    match series {
+        Some(s) if !s.is_empty() => format!("{}.{:.6}", s.latest_date(), s.latest()),
+        _ => "0".to_string(),
+    }
+}
+
 /// 计算区间涨幅 + MA 值；本地无日K时从腾讯补一段，结果缓存 1 小时。
-async fn range_data(state: &AppState, code: &str) -> RowMap {
-    let key = format!("watchlist:rangedata:{code}");
+/// 缓存 key 带复权因子签名：除权后因子更新会自动换 key，避免展示旧前复权区间/均线。
+async fn range_data(
+    state: &AppState,
+    code: &str,
+    mut series: Option<&crate::adjust::FactorSeries>,
+) -> RowMap {
+    let mut key = format!("watchlist:rangedata:{code}:{}", factor_sig(series));
     if let Some(raw) = state.cache.get_string(&key).await {
         if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&raw) {
             return m;
@@ -1008,12 +1039,24 @@ async fn range_data(state: &AppState, code: &str) -> RowMap {
                 data = pcts;
                 data.extend(mas);
             }
+            if let Ok(m) = crate::store::load_factor_series(&state.db, &[code.to_string()]).await {
+                series = m.get(code);
+                key = format!("watchlist:rangedata:{code}:{}", factor_sig(series));
+            }
         } else {
             return data;
         }
     }
-    if let Ok(raw) = serde_json::to_string(&Value::Object(data.clone())) {
-        state.cache.set_string(&key, &raw, 3600).await;
+    let any_some = [5, 10, 30, 60].iter().any(|n| {
+        !data
+            .get(&format!("pct_{n}"))
+            .map(Value::is_null)
+            .unwrap_or(true)
+    });
+    if any_some {
+        if let Ok(raw) = serde_json::to_string(&Value::Object(data.clone())) {
+            state.cache.set_string(&key, &raw, 3600).await;
+        }
     }
     data
 }

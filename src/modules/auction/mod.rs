@@ -435,6 +435,7 @@ async fn capture_apply(
 ) -> AppResult<Value> {
     let fetched = raw.len();
     let (mut kept, stale, outside) = filter_kept(raw, d, QUOTE_HM);
+    crate::codes::retain_non_bj_rows(&mut kept, &["code"]);
     let pre_close_fixed = verify_pre_close(state, &mut kept, d).await;
 
     // 自由流通市值 = 自由流通股本 × 竞价价；缺股本的票留 None。

@@ -87,6 +87,13 @@ function fmtAmount(v: number): string {
   return v.toFixed(2)
 }
 
+// total_invest 后端口径是「万元」：≥1 亿（即 1e4 万）按亿展示，否则直接显示万
+function fmtWan(v: number): string {
+  if (!v) return '—'
+  if (Math.abs(v) >= 1e4) return (v / 1e4).toFixed(2) + '亿'
+  return v.toFixed(2)
+}
+
 function fmtPrice(v: number | null | undefined): string {
   return v == null ? '—' : Number(v).toFixed(2)
 }
@@ -985,7 +992,7 @@ watch(activeConfidences, () => { pagination.value.page = 1; loadOverview(); load
                   <td class="mono up" :title="`最新前复权口径；原始回溯成本（${hc.basis_date || '基准日'}）：${fmtPrice(hc.hist_cost)}`">{{ fmtPrice(hc.hist_cost_latest ?? hc.hist_cost) }}</td>
                   <td class="mono">{{ hc.first_buy_date || '—' }}</td>
                   <td class="mono">{{ hc.total_shares ? hc.total_shares.toFixed(1) : '—' }}</td>
-                  <td class="mono">{{ hc.total_invest ? fmtAmount(hc.total_invest) : '—' }}</td>
+                  <td class="mono">{{ hc.total_invest ? fmtWan(hc.total_invest) : '—' }}</td>
                 </tr>
               </tbody>
             </table>

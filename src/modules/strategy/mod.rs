@@ -351,6 +351,9 @@ async fn kline(
     ApiQuery(q): ApiQuery<KlineQuery>,
     headers: HeaderMap,
 ) -> AppResult<Json<Value>> {
+    if crate::codes::is_bj_code(&code) {
+        return Err(AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     let adj =
         crate::adjust::normalize_adjust(Some(&q.adjust), "qfq").map_err(AppError::bad_request)?;
     let raw_auth = headers

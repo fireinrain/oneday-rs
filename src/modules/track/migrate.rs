@@ -72,11 +72,13 @@ async fn backfill_supports(state: &AppState) -> AppResult<Value> {
         if opt_num(r, "support_open").unwrap_or(0.0) < zt_close * (1.0 - DEGENERATE_SPREAD) {
             continue;
         }
-        let hist = store::get_kline(
+        let hist = store::get_kline_adjust(
             &state.db,
             str_(r, "code"),
             &shift_date(str_(r, "zt_date"), -10),
             str_(r, "zt_date"),
+            "qfq",
+            Some(str_(r, "zt_date")),
         )
         .await?;
         let prev_k = if hist.len() > 1 {

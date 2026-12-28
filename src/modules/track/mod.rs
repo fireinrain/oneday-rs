@@ -242,12 +242,13 @@ pub(crate) async fn get_track_pool(state: &AppState, f: &TrackFilter) -> AppResu
         "entry_score"
     };
     let dir = if f.sort_dir == "desc" { "DESC" } else { "ASC" };
-    db::fetch_all(
+    let rows = db::fetch_all(
         &state.db,
         &format!("SELECT * FROM track_pool{where_} ORDER BY {col} {dir}, id DESC"),
         &binds,
     )
-    .await
+    .await?;
+    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
 }
 
 async fn get_track_by_id(state: &AppState, tid: i64) -> AppResult<Option<RowMap>> {
@@ -415,6 +416,9 @@ async fn add(
     ApiJson(req): ApiJson<TrackAddRequest>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("data:write")?;
+    if crate::codes::is_bj_code(&req.code) {
+        return Err(AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     let Some(tid) = engine::add_manual(&state, &req.code, &req.zt_date).await? else {
         return Err(AppError::bad_request("添加失败：已存在或数据不足"));
     };

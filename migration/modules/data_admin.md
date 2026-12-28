@@ -150,3 +150,10 @@
   - 国家队日K全量重抓替换、原始量价入库、因子同步、`nt_kline_price_mode` 切换 `raw`；
   - 历史成本 `basis_date IS NULL` 触发 `needs_basis_upgrade`，考古重算写入 `basis_date` 并消除待升级状态。
 - 真实 1.8GB 存量库 + 在线外部源验收仍记 `NEEDS_CONFIRMATION.md` Q-016/Q-023。
+
+
+## 2026-12-28 最新 Python `bd971dc0` 对齐
+- 新增 `src/codes.rs` 北交所判定/过滤工具与 `data_admin/bj_purge.rs` 存量清理（28 代码表 + track/watch 连带明细 + 竞价/年汇总重建 + 缓存失效 + meta 写入 + dry-run/幂等）。
+- 新增路由 `POST /api/data/bj-purge`、`GET /api/data/bj-purge/{task_id}`（super_admin；迁移中 409；已有任务复用；轮询字段对齐 Python）。当前状态 `IMPLEMENTED`，清理逻辑单测 `bj_purge::tests::purge_dry_run_delete_related_and_idempotent` 通过，HTTP 契约待补。
+- 自动迁移对齐：进度回调、NT 迁移延迟分析、历史成本 full 重算与三态完成 message、启动顺序（时区校验/无条件死票清理/mock 清理先于自动迁移）。
+- 启动与生命周期：README/配置补齐 `[tasks]`/`[wencai]`、任务池配置与 panic 隔离、`security` status 默认禁用；前端同步北交所清理 UI 与 `fmtWan`。

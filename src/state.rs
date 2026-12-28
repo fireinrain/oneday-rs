@@ -53,11 +53,21 @@ impl AppState {
             cfg.login_ip_max_fails,
             cfg.login_window_sec,
         );
+        crate::modules::wencai::upstream::init_settings(
+            crate::modules::wencai::upstream::WencaiSettings {
+                cookie: cfg.wencai_cookie.clone(),
+                proxy_url: cfg.wencai_proxy_url.clone(),
+                timeout_sec: cfg.wencai_timeout_sec,
+                min_interval_ms: cfg.wencai_min_interval_ms,
+                max_retries: cfg.wencai_max_retries,
+            },
+        );
+        let tasks = TaskManager::from_config(&cfg);
         let state = Self {
             config: cfg,
             db,
             cache: AppCache::new(),
-            tasks: TaskManager::new(),
+            tasks,
             http,
             legacy_token,
             login_guard,

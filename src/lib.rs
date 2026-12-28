@@ -2,6 +2,7 @@ pub mod adjust;
 pub mod app;
 pub mod cache;
 pub mod calendar;
+pub mod codes;
 pub mod config;
 pub mod db;
 pub mod db_migrate;

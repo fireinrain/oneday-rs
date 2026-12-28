@@ -943,5 +943,17 @@
     "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
     "note": "离线契约测试通过；真实上游可达性见 Q-023；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
     "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+  },
+  "POST /api/data/bj-purge": {
+    "status": "IMPLEMENTED",
+    "test": "单测 bj_purge::tests::purge_dry_run_delete_related_and_idempotent（dry-run 计数不写库、删除代码表与 track/watch 明细、重算竞价/年汇总、写 meta、幂等）；HTTP 路由鉴权/409/404 与后台任务状态待补在线契约",
+    "note": "提交北交所存量清理（super_admin）；dry_run 预览后二次确认；迁移中 409；已有任务返回原 task_id",
+    "verification": "OFFLINE_UNIT_ONLY_HTTP_CONTRACT_PENDING"
+  },
+  "GET /api/data/bj-purge/{task_id}": {
+    "status": "IMPLEMENTED",
+    "test": "单测 bj_purge::tests::purge_dry_run_delete_related_and_idempotent；HTTP 任务轮询与 404 待补本地契约",
+    "note": "查询北交所清理任务进度/结果（super_admin）；task_id 不存在或不匹配 404 task not found",
+    "verification": "OFFLINE_UNIT_ONLY_HTTP_CONTRACT_PENDING"
   }
 }

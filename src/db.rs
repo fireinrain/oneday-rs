@@ -1804,6 +1804,15 @@ pub async fn init_db(cfg: &Config) -> Result<AnyPool, AppError> {
     if schema_version(&pool).await? < SCHEMA_VERSION {
         set_meta(&pool, "schema_version", &SCHEMA_VERSION.to_string()).await?;
     }
+    // 对齐 Python store.init_db：新库（无 kline_price_mode 且 daily_kline 为空）直接标记 raw；
+    // 存量库（有日线且无标记）留给启动自动迁移判定为 legacy_qfq 后改写。
+    if get_meta(&pool, "kline_price_mode").await?.is_none() {
+        let has_kline = exists(&pool, "SELECT 1 FROM daily_kline LIMIT 1", &[]).await?;
+        if !has_kline {
+            set_meta(&pool, "kline_price_mode", "raw").await?;
+        }
+    }
+    crate::store::clear_price_mode_cache();
 
     Ok(pool)
 }
@@ -1892,6 +1901,7 @@ pub async fn refresh_kline_year_stat(pool: &AnyPool) -> AppResult<(usize, usize)
         code_years += 1;
     }
     tx.commit().await?;
+    crate::modules::data_admin::invalidate_kline_cache();
     Ok((years.len(), code_years))
 }
 

@@ -88,3 +88,8 @@ strong_wx=[火,木], jianchu=除, cap=0.9, holiday_soon=false, holiday_days=0, d
 - 校验文案：`date`/`month`/`wx`/`days` 等非法入参已按 FastAPI/Pydantic 文案对齐（validation 场景 47 步 0 差异）；`/api/xuanxue/predict?date=abc`、`settle?date=abc` 已复刻源 500 文案。
 - 舍入：全模块使用 Python 银行家舍入（`common::py_round`）。
 - HTTP 场景对拍：47 个校验场景 + 全部 GET 对拍 0 差异。
+
+
+## 2026-12-28 最新 Python `bd971dc0` 对齐
+- `_kline_5d` 取数起点改为 `prev.last()`（最旧前交易日，与 Python `prev[-1]` 对齐），修复 base_close/chg5/量比偏差。
+- `stock_route` 涨停池过滤北交所；`predictor._day_kline` 跳过北交所；仍只复权 close（输出不使用 OHLC，已记录为非阻塞残留）。

@@ -363,13 +363,11 @@ pub async fn fetch_changes(
                     .unwrap_or_else(|| v.to_string())
             })
             .unwrap_or_default();
-        if filter_st {
-            if code.starts_with('4') || code.starts_with('9') {
-                continue;
-            }
-            if name.starts_with("ST") || name.starts_with("*ST") {
-                continue;
-            }
+        if crate::codes::is_bj_code(&code) {
+            continue;
+        }
+        if filter_st && (name.starts_with("ST") || name.starts_with("*ST")) {
+            continue;
         }
         let mut tm = it
             .get("tm")
@@ -485,18 +483,19 @@ pub async fn fetch_yesterday_zt(state: &AppState, date: Option<&str>) -> Result<
             let mut items: Vec<RowMap> = Vec::new();
             for it in &pool {
                 let arr = it.get("zttj").cloned().unwrap_or(Value::Null);
+                let code_s = it
+                    .get("c")
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| v.to_string())
+                    })
+                    .unwrap_or_default();
+                if crate::codes::is_bj_code(&code_s) {
+                    continue;
+                }
                 items.push(Map::from_iter([
-                    (
-                        "code".to_string(),
-                        it.get("c")
-                            .map(|v| {
-                                v.as_str()
-                                    .map(str::to_string)
-                                    .unwrap_or_else(|| v.to_string())
-                            })
-                            .unwrap_or_default()
-                            .into(),
-                    ),
+                    ("code".to_string(), code_s.into()),
                     (
                         "name".to_string(),
                         it.get("n")
@@ -575,10 +574,11 @@ pub async fn fetch_yesterday_zt(state: &AppState, date: Option<&str>) -> Result<
 
 /// 用腾讯实时行情（今开/昨收）计算高开比。
 async fn enrich_open_ratio(state: &AppState, items: &mut [RowMap]) {
-    let codes: Vec<String> = items
-        .iter()
-        .filter_map(|it| it.get("code").and_then(Value::as_str).map(str::to_string))
-        .collect();
+    let codes: Vec<String> = crate::codes::drop_bj_codes(
+        items
+            .iter()
+            .filter_map(|it| it.get("code").and_then(Value::as_str).map(str::to_string)),
+    );
     if codes.is_empty() {
         return;
     }

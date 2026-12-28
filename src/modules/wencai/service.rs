@@ -384,8 +384,26 @@ pub async fn query(state: &AppState, body: &Value) -> AppResult<Value> {
         }
     };
     let columns = build_columns(&up);
-    let rows = build_rows(&up, &columns);
-    let row_count = up.total.filter(|t| *t > 0).unwrap_or(rows.len() as i64);
+    let mut rows = build_rows(&up, &columns);
+    let mut row_count = up.total.filter(|t| *t > 0).unwrap_or(rows.len() as i64);
+    // 硬性范围：北交所（4/8/92）结果一律剔除，总条数按本页剔除数扣减
+    let kept_rows: Vec<Value> = rows
+        .iter()
+        .filter(|r| {
+            !r.as_object()
+                .map(|row| crate::codes::is_bj_code(&extract_stock_code(row)))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    let dropped = rows.len() - kept_rows.len();
+    if dropped > 0 {
+        row_count = (row_count - dropped as i64).max(0);
+        if row_count < kept_rows.len() as i64 {
+            row_count = kept_rows.len() as i64;
+        }
+        rows = kept_rows;
+    }
     let page_count = if row_count > 0 {
         (row_count + req.per_page - 1) / req.per_page
     } else {
@@ -759,7 +777,7 @@ fn picks_from_rows(rows: &[Value]) -> Vec<Map<String, Value>> {
     for r in rows {
         let Some(row) = r.as_object() else { continue };
         let code = extract_stock_code(row);
-        if code.is_empty() || !seen.insert(code.clone()) {
+        if code.is_empty() || crate::codes::is_bj_code(&code) || !seen.insert(code.clone()) {
             continue;
         }
         let mut name = row_string(row, &["股票简称", "证券简称", "名称", "简称"]);

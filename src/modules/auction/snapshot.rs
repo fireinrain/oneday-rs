@@ -365,17 +365,24 @@ pub async fn snapshot_all(state: &AppState, d: &str) -> AppResult<Value> {
         .iter()
         .filter_map(|r| r.get("code").and_then(Value::as_str).map(str::to_string))
         .collect();
-    let klines = if kline_dates.is_empty() {
+    let klines = if kline_dates.is_empty() || codes.is_empty() {
         HashMap::new()
     } else {
-        astore::get_kline_series_many(
-            state,
+        let maps = crate::store::get_klines_many_adjust(
+            &state.db,
             &codes,
             &kline_dates[0],
             kline_dates.last().map(String::as_str).unwrap_or(""),
-            &["code", "date", "high", "close"],
+            "qfq",
         )
-        .await?
+        .await?;
+        let mut out: HashMap<String, Vec<RowMap>> = HashMap::new();
+        for (c, m) in maps {
+            if !m.is_empty() {
+                out.insert(c, m.into_values().collect());
+            }
+        }
+        out
     };
     let industry_map = industry_map(state, &codes).await;
     let items = assemble_items(

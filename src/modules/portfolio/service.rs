@@ -87,10 +87,11 @@ pub fn kind_of(code: &str) -> &'static str {
 }
 
 pub fn symbol(code: &str) -> String {
+    if crate::codes::is_bj_code(code) {
+        return String::new();
+    }
     if code.starts_with('6') || code.starts_with('5') || code.starts_with("11") {
         format!("sh{code}")
-    } else if code.starts_with('4') || code.starts_with('8') || code.starts_with("92") {
-        format!("bj{code}")
     } else {
         format!("sz{code}")
     }
@@ -191,6 +192,9 @@ async fn smartbox(state: &AppState, q: &str, limit: i64) -> Vec<Value> {
         if code.is_empty() || raw_name.is_empty() {
             continue;
         }
+        if crate::codes::is_bj_code(code) {
+            continue;
+        }
         let name = decode_unicode_escapes(raw_name);
         if name.is_empty() {
             continue;
@@ -216,6 +220,9 @@ pub async fn search(state: &AppState, q: &str, limit: i64) -> Vec<Value> {
         .unwrap_or_default()
     {
         let code = row_s(&r, "code");
+        if crate::codes::is_bj_code(&code) {
+            continue;
+        }
         seen.insert(code.clone());
         out.push(json!({"code": code, "name": row_s(&r, "name"), "kind": "stock"}));
     }
@@ -378,11 +385,13 @@ pub async fn close_on(state: &AppState, code: &str, date: &str) -> Option<f64> {
 
 pub fn valid_code(code: &str) -> Result<String, AppError> {
     let code = code.trim();
-    if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
-        Ok(code.to_string())
-    } else {
-        Err(AppError::bad_request("代码需为 6 位数字"))
+    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::bad_request("代码需为 6 位数字"));
     }
+    if crate::codes::is_bj_code(code) {
+        return Err(AppError::bad_request(crate::codes::BJ_REJECT));
+    }
+    Ok(code.to_string())
 }
 
 /// 返回 (成交价, 成交日)。优先日期+收盘价；无日期取最新交易日的收盘。
@@ -659,7 +668,7 @@ mod tests {
         assert_eq!(symbol("510300"), "sh510300");
         assert_eq!(symbol("110043"), "sh110043");
         assert_eq!(symbol("000001"), "sz000001");
-        assert_eq!(symbol("830799"), "bj830799");
+        assert_eq!(symbol("830799"), "");
     }
 
     #[test]

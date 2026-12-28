@@ -33,3 +33,7 @@
 `POST /new`（capital=1000000）→ `PUT /{pid}` 改名 → 买入 600519 100 股（指定价）→ 买入 000001 100 股（默认收盘价）→
 卖出 600519 100 股 → 非法 side 400 → `POST /{pid}/refresh` → `GET /{pid}` → `GET /list` → `DELETE /{pid}` → 删除后 404，
 响应全字段（含手续费、已实现盈亏、快照）与 Python TestClient 一致。全仓舍入统一为 `common::py_round`。
+
+
+## 2026-12-28 最新 Python `bd971dc0` 对齐
+- `symbol` 对北交所返回空串（移除 bj 前缀）；`smartbox/search` 跳过 BJ；`valid_code` 6 位校验后拒绝 BJ；`portfolio/store` 读写路径 drop/拒绝 BJ。

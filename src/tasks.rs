@@ -113,13 +113,48 @@ impl Default for TaskManager {
 
 impl TaskManager {
     pub fn new() -> Self {
-        let workers = env_num_usize("TASKS_WORKERS", DEFAULT_WORKERS).max(1);
-        let queue_size = env_num_usize("TASKS_QUEUE_SIZE", DEFAULT_QUEUE_SIZE).max(1);
-        let task_timeout = env_num_f64("TASKS_TASK_TIMEOUT_SEC", DEFAULT_TASK_TIMEOUT_SEC).max(1.0);
-        let shutdown_grace =
-            env_num_f64("TASKS_SHUTDOWN_GRACE_SEC", DEFAULT_SHUTDOWN_GRACE_SEC).max(0.0);
-        let result_ttl = env_num_f64("TASKS_RESULT_TTL_SEC", DEFAULT_TTL_SEC).max(1.0);
-        let max_retained = env_num_usize("TASKS_MAX_RETAINED", DEFAULT_MAX_RETAINED_TASKS).max(1);
+        Self::construct(
+            env_num_usize("TASKS_WORKERS", DEFAULT_WORKERS),
+            env_num_usize("TASKS_QUEUE_SIZE", DEFAULT_QUEUE_SIZE),
+            env_num_f64("TASKS_TASK_TIMEOUT_SEC", DEFAULT_TASK_TIMEOUT_SEC),
+            env_num_f64("TASKS_SHUTDOWN_GRACE_SEC", DEFAULT_SHUTDOWN_GRACE_SEC),
+            env_num_f64("TASKS_RESULT_TTL_SEC", DEFAULT_TTL_SEC),
+            env_num_usize("TASKS_MAX_RETAINED", DEFAULT_MAX_RETAINED_TASKS),
+        )
+    }
+
+    /// 对齐 Python 配置优先级：环境变量 TASKS_* > config.toml [tasks] > 默认值。
+    pub fn from_config(cfg: &crate::config::Config) -> Self {
+        let workers = env_num_usize("TASKS_WORKERS", cfg.tasks_workers);
+        let queue_size = env_num_usize("TASKS_QUEUE_SIZE", cfg.tasks_queue_size);
+        let task_timeout = env_num_f64("TASKS_TASK_TIMEOUT_SEC", cfg.tasks_task_timeout_sec);
+        let shutdown_grace = env_num_f64("TASKS_SHUTDOWN_GRACE_SEC", cfg.tasks_shutdown_grace_sec);
+        let result_ttl = env_num_f64("TASKS_RESULT_TTL_SEC", cfg.tasks_result_ttl_sec);
+        let max_retained = env_num_usize("TASKS_MAX_RETAINED", cfg.tasks_max_retained);
+        Self::construct(
+            workers,
+            queue_size,
+            task_timeout,
+            shutdown_grace,
+            result_ttl,
+            max_retained,
+        )
+    }
+
+    fn construct(
+        workers: usize,
+        queue_size: usize,
+        task_timeout: f64,
+        shutdown_grace: f64,
+        result_ttl: f64,
+        max_retained: usize,
+    ) -> Self {
+        let workers = workers.max(1);
+        let queue_size = queue_size.max(1);
+        let task_timeout = task_timeout.max(1.0);
+        let shutdown_grace = shutdown_grace.max(0.0);
+        let result_ttl = result_ttl.max(1.0);
+        let max_retained = max_retained.max(1);
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State {
@@ -344,8 +379,12 @@ async fn worker_loop(inner: Arc<Inner>) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .task_timeout;
-        let fut = job();
-        let res = tokio::time::timeout(Duration::from_secs_f64(task_timeout), fut).await;
+        // 任务 panic 不得杀死 worker：对齐 Python 任务池捕获 BaseException。
+        let res = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
+            let fut = job();
+            tokio::time::timeout(Duration::from_secs_f64(task_timeout), fut).await
+        }))
+        .await;
         let finished = now_secs();
         {
             let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,15 +395,23 @@ async fn worker_loop(inner: Arc<Inner>) {
                 .unwrap_or(false);
             if still_running {
                 let (status, result, error) = match res {
-                    Ok(Ok(v)) => ("done".to_string(), Some(v), None),
-                    Ok(Err(e)) => {
+                    Ok(Ok(Ok(v))) => ("done".to_string(), Some(v), None),
+                    Ok(Ok(Err(e))) => {
                         let text = sanitize_error_text(&e.message());
                         tracing::warn!("task {tid} 异常：{text}");
                         ("error".to_string(), None, Some(text))
                     }
-                    Err(_) => {
+                    Ok(Err(_)) => {
                         let msg = format!("任务超时（{}s）", format_timeout(task_timeout));
                         ("error".to_string(), None, Some(msg))
+                    }
+                    Err(_) => {
+                        tracing::error!("task {tid} panic，worker 继续运行");
+                        (
+                            "error".to_string(),
+                            None,
+                            Some("任务异常终止（内部错误）".to_string()),
+                        )
                     }
                 };
                 if let Some(t) = st.tasks.get_mut(&tid) {
@@ -408,6 +455,47 @@ mod tests {
             sanitize_error_text("http://h/x?token=abc"),
             "http://h/x?token=***"
         );
+    }
+
+    #[tokio::test]
+    async fn panic_in_task_is_isolated_and_worker_stays_alive() {
+        let mgr = TaskManager::new();
+        let bad = mgr
+            .submit(|| async {
+                panic!("boom");
+                #[allow(unreachable_code)]
+                Ok(Value::Null)
+            })
+            .unwrap();
+        let good = mgr.submit(|| async { Ok(json!({"ok": true})) }).unwrap();
+        for _ in 0..200 {
+            let b = mgr.get(&bad).map(|v| v["status"].clone());
+            let g = mgr.get(&good).map(|v| v["status"].clone());
+            if b == Some(json!("error")) && g == Some(json!("done")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let b = mgr.get(&bad).unwrap();
+        assert_eq!(b["status"], "error");
+        assert_eq!(b["error"], "任务异常终止（内部错误）");
+        let g = mgr.get(&good).unwrap();
+        assert_eq!(g["status"], "done");
+        assert_eq!(g["result"], json!({"ok": true}));
+    }
+
+    #[tokio::test]
+    async fn from_config_uses_configured_limits() {
+        let dir = std::env::temp_dir().join(format!("oneday-tasks-cfg-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg =
+            crate::config::Config::for_test(&dir, format!("sqlite:///{}/stock.db", dir.display()));
+        let mgr = TaskManager::from_config(&cfg);
+        // 仅验证配置构造不 panic 且可提交任务
+        let id = mgr.submit(|| async { Ok(json!(1)) }).unwrap();
+        assert!(!id.is_empty());
+        assert!(mgr.shutdown(Some(0.1)).await);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -202,9 +202,24 @@ async fn attach_hist_cost_latest(
                 .get("basis_date")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .or_else(|| r.get("calc_date").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string();
+                .or_else(|| {
+                    r.get("first_buy_date")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    r.get("calc_date")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(|s| {
+                    if s.len() >= 10 && s.as_bytes().get(4) == Some(&b'-') {
+                        s[..10].replace('-', "")
+                    } else {
+                        s.replace('-', "")
+                    }
+                })
+                .unwrap_or_default();
             let hc = match r.get("hist_cost") {
                 Some(Value::Number(n)) => n.as_f64().filter(|f| f.is_finite()),
                 Some(Value::String(s)) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
@@ -328,6 +343,9 @@ async fn detail(
     State(state): State<AppState>,
     ApiPath(ts_code): ApiPath<String>,
 ) -> AppResult<Json<Value>> {
+    if crate::codes::is_bj_ts_code(&ts_code) {
+        return Err(crate::error::AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     match stock_detail(&state, &ts_code).await {
         Ok(v) => Ok(success(v)),
         Err(e) => {
@@ -343,6 +361,9 @@ async fn history_costs(
     State(state): State<AppState>,
     ApiPath(ts_code): ApiPath<String>,
 ) -> AppResult<Json<Value>> {
+    if crate::codes::is_bj_ts_code(&ts_code) {
+        return Err(crate::error::AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     let rows = db::fetch_all(
         &state.db,
         &format!("SELECT {HIST_COLS} FROM nt_history_cost WHERE ts_code = ? ORDER BY holder_name"),
@@ -695,6 +716,9 @@ async fn history(
     let holder = q
         .holder
         .ok_or_else(|| crate::error::AppError::unprocessable("holder: Field required"))?;
+    if crate::codes::is_bj_ts_code(&ts_code) {
+        return Err(crate::error::AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     let rows = db::fetch_all(
         &state.db,
         "SELECT * FROM nt_positions_analysis WHERE ts_code = ? AND holder_name = ? ORDER BY period_end ASC",
