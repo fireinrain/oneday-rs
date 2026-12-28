@@ -93,3 +93,7 @@ strong_wx=[火,木], jianchu=除, cap=0.9, holiday_soon=false, holiday_days=0, d
 ## 2026-12-28 最新 Python `bd971dc0` 对齐
 - `_kline_5d` 取数起点改为 `prev.last()`（最旧前交易日，与 Python `prev[-1]` 对齐），修复 base_close/chg5/量比偏差。
 - `stock_route` 涨停池过滤北交所；`predictor._day_kline` 跳过北交所；仍只复权 close（输出不使用 OHLC，已记录为非阻塞残留）。
+
+## 2026-12-28 P2 收尾
+- `predictor::day_kline` 查询并前复权完整 `open/high/low/close`（同时保留 `raw_close`），与 Python `_day_kline` 内部数据契约对齐；当前输出字段仍只使用收盘相关值。
+- 历史对齐：`xuanxue/mod.rs` `kline_5d` 起始日改为 `prev.last()`（最旧 prior day），`stock_route` pool 过滤北交所，predictor 跳过北交所。

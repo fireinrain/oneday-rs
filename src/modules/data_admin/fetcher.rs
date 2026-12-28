@@ -262,11 +262,130 @@ pub async fn fetch_limit_up(state: &AppState, d: &str) -> (Vec<RowMap>, Vec<RowM
             ])
         })
         .collect();
-    (
-        crate::codes::drop_bj_rows(zu_rows, &["code"]),
-        crate::codes::drop_bj_rows(zb_rows, &["code"]),
-        crate::codes::drop_bj_rows(dt_rows, &["code"]),
-    )
+    let mut zu_rows = crate::codes::drop_bj_rows(zu_rows, &["code"]);
+    let zb_rows = crate::codes::drop_bj_rows(zb_rows, &["code"]);
+    let dt_rows = crate::codes::drop_bj_rows(dt_rows, &["code"]);
+    // 涨停原因补充（CLS，仅当天；失败/非当天不影响主池，且不覆盖已有原因）
+    if !zu_rows.is_empty() && d == crate::time::now_cn().format("%Y%m%d").to_string() {
+        let reason_map = cls_up_reason_map(state).await;
+        if !reason_map.is_empty() {
+            let mut hit = 0usize;
+            for row in zu_rows.iter_mut() {
+                let code = text(row.get("code"));
+                if let Some(reason) = reason_map.get(&code) {
+                    if !reason.is_empty() {
+                        row.insert("up_reason".to_string(), Value::from(reason.clone()));
+                        hit += 1;
+                    }
+                }
+            }
+            if hit > 0 {
+                tracing::info!("CLS涨停原因补充 {d}：命中 {hit}/{}", zu_rows.len());
+            }
+        }
+    }
+    (zu_rows, zb_rows, dt_rows)
+}
+
+/// 财联社当日涨停池涨停原因映射（code -> up_reason），失败返回空 map。
+async fn cls_up_reason_map(state: &AppState) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let resp = state
+        .http
+        .get("https://x-quote.cls.cn/quote/index/up_down_analysis")
+        .query(&[
+            ("app", "CailianpressWeb"),
+            ("os", "web"),
+            ("rever", "1"),
+            ("sv", "8.4.6"),
+            ("type", "up_pool"),
+            ("way", "last_px"),
+            ("sign", "a6ab28604a6dbe891cdbd7764799eda1"),
+        ])
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        )
+        .header("Referer", "https://www.cls.cn/")
+        .timeout(std::time::Duration::from_secs(state.config.fetch_timeout))
+        .send()
+        .await;
+    let resp = match resp {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            tracing::warn!("CLS涨停原因抓取失败，已降级：HTTP {}", r.status());
+            return out;
+        }
+        Err(e) => {
+            tracing::warn!(
+                "CLS涨停原因抓取失败，已降级：{}",
+                e.to_string().chars().take(120).collect::<String>()
+            );
+            return out;
+        }
+    };
+    let data: Value = match resp.json().await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                "CLS涨停原因抓取失败，已降级：{}",
+                e.to_string().chars().take(120).collect::<String>()
+            );
+            return out;
+        }
+    };
+    parse_cls_up_reason_map(&data, &mut out)
+}
+
+fn parse_cls_up_reason_map(
+    data: &Value,
+    out: &mut HashMap<String, String>,
+) -> HashMap<String, String> {
+    let code_ok = data.get("code").and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    });
+    if code_ok != Some(200) {
+        tracing::warn!(
+            "CLS涨停原因接口返回异常 code={:?} msg={}",
+            data.get("code"),
+            data.get("msg")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(80)
+                .collect::<String>()
+        );
+        return std::mem::take(out);
+    }
+    let items = data
+        .get("data")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for item in items {
+        let secu = item
+            .get("secu_code")
+            .map(|v| text(Some(v)).trim().to_string())
+            .unwrap_or_default();
+        let reason = item
+            .get("up_reason")
+            .map(|v| text(Some(v)).trim().to_string())
+            .unwrap_or_default();
+        if secu.is_empty() || reason.is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = secu.chars().collect();
+        let code: String = if chars.len() >= 6 {
+            chars[chars.len() - 6..].iter().collect()
+        } else {
+            secu
+        };
+        if code.chars().all(|c| c.is_ascii_digit()) {
+            out.insert(code, reason);
+        }
+    }
+    out.clone()
 }
 
 async fn fetch_pool(
@@ -543,6 +662,28 @@ pub async fn ensure_snapshot(state: &AppState, d: &str) -> AppResult<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn cls_up_reason_parser_normalizes_codes_and_ignores_bad_rows() {
+        let v = json!({
+            "code": 200,
+            "data": [
+                {"secu_code": "sh600000", "up_reason": " 银行 "},
+                {"secu_code": "830799", "up_reason": "北交所"},
+                {"secu_code": "000001", "up_reason": ""},
+                {"secu_code": "abc123", "up_reason": "非法"}
+            ]
+        });
+        let mut m = HashMap::new();
+        let got = parse_cls_up_reason_map(&v, &mut m);
+        assert_eq!(got.get("600000").map(String::as_str), Some("银行"));
+        assert_eq!(got.get("830799").map(String::as_str), Some("北交所"));
+        assert_eq!(got.len(), 2);
+        let bad = json!({"code": 500, "msg": "err"});
+        assert!(parse_cls_up_reason_map(&bad, &mut HashMap::new()).is_empty());
+    }
+
     #[test]
     fn tencent_timestamp_gate_rejects_other_days() {
         // 纯逻辑：日期不一致或不足 15:00 的时间戳必须被剔除（不发网络请求）。

@@ -154,6 +154,8 @@
 
 ## 2026-12-28 最新 Python `bd971dc0` 对齐
 - 新增 `src/codes.rs` 北交所判定/过滤工具与 `data_admin/bj_purge.rs` 存量清理（28 代码表 + track/watch 连带明细 + 竞价/年汇总重建 + 缓存失效 + meta 写入 + dry-run/幂等）。
-- 新增路由 `POST /api/data/bj-purge`、`GET /api/data/bj-purge/{task_id}`（super_admin；迁移中 409；已有任务复用；轮询字段对齐 Python）。当前状态 `IMPLEMENTED`，清理逻辑单测 `bj_purge::tests::purge_dry_run_delete_related_and_idempotent` 通过，HTTP 契约待补。
+- 新增路由 `POST /api/data/bj-purge`、`GET /api/data/bj-purge/{task_id}`（super_admin；迁移中 409；已有任务复用；轮询字段对齐 Python）。已补本地 HTTP 契约 `data_admin::tests::bj_purge_http_contract_auth_validation_tasks_and_polling`（401 未登录、403 非超管、dry_run 非法 422、迁移中 409、已有任务复用、轮询 running→done 字段、未知/不匹配 404、实际删除与 meta），两条路由状态升为 `VERIFIED`（`OFFLINE_VERIFIED`）。清理逻辑单测 `bj_purge::tests::purge_dry_run_delete_related_and_idempotent` 通过。
+- `fetch_limit_up` 对齐 Python 补财联社当日涨停原因 `up_reason`（仅当日、接口成功才补、失败降级不影响主池；代码解析器单测 `cls_up_reason_parser_normalizes_codes_and_ignores_bad_rows`）。
+- `db::upsert_row/upsert_many/replace_rows` 对齐 Python `_filter_cols`/`_default_conflict_keys`：未知列裁剪、缺省主键/唯一约束冲突键推导、按列集合分组；SQLite/PG 无多余键列时保持普通 INSERT。单测 `upsert_filters_columns_defaults_conflict_keys_and_groups_rows`。
 - 自动迁移对齐：进度回调、NT 迁移延迟分析、历史成本 full 重算与三态完成 message、启动顺序（时区校验/无条件死票清理/mock 清理先于自动迁移）。
 - 启动与生命周期：README/配置补齐 `[tasks]`/`[wencai]`、任务池配置与 panic 隔离、`security` status 默认禁用；前端同步北交所清理 UI 与 `fmtWan`。

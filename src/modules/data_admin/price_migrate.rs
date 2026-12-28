@@ -43,8 +43,21 @@ fn set_state(f: impl FnOnce(&mut MigState)) {
     }
 }
 
+#[cfg(test)]
+static TEST_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 测试专用：模拟自动价格迁移运行中（供 bj-purge 409 契约测试）。
+#[cfg(test)]
+pub(crate) fn set_test_running(v: bool) {
+    TEST_RUNNING.store(v, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// 后台自动价格迁移是否正在运行（供 bj_purge 启动前检查）。
 pub fn is_running() -> bool {
+    #[cfg(test)]
+    if TEST_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        return true;
+    }
     let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
     g.running
 }

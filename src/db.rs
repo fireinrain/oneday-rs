@@ -10,8 +10,8 @@
 //!      （PG 对 bigint 的 SUM 返回 NUMERIC，sqlx Any 不支持 NUMERIC）；`ROUND(x, n)` → 先转 NUMERIC 再转回 double；
 //!    - MySQL：`SUM/AVG` 包 `CAST(... AS DOUBLE)`（MySQL 对整型 SUM 返回 DECIMAL，sqlx Any 不支持 DECIMAL）；
 //!    - SQLite：保持原样（动态类型，SUM/AVG 返回 INTEGER/REAL）。
-use std::collections::BTreeSet;
-use std::sync::RwLock;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use serde_json::{Map, Number, Value};
@@ -27,7 +27,7 @@ pub type DbPool = AnyPool;
 
 // ---------------------------------------------------------------- 数据库方言
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Dialect {
     Sqlite,
     MySql,
@@ -865,8 +865,11 @@ pub fn upsert_sql_for(d: Dialect, table: &str, cols: &[&str], conflict_keys: &[&
                 .collect::<Vec<_>>()
                 .join(", ");
             if set_cols.is_empty() {
+                // 对齐 Python `_cached_stmt`：SQLite/PG 仅在存在非键列时才生成
+                // ON CONFLICT DO UPDATE，否则保持普通 INSERT（让唯一冲突照常报错）。
+                let _ = keys;
                 format!(
-                    "INSERT INTO {} ({col_list}) VALUES ({placeholders}) ON CONFLICT({keys}) DO NOTHING",
+                    "INSERT INTO {} ({col_list}) VALUES ({placeholders})",
                     q(table)
                 )
             } else {
@@ -888,6 +891,245 @@ fn upsert_sql(table: &str, cols: &[&str], conflict_keys: &[&str]) -> String {
     upsert_sql_for(dialect(), table, cols, conflict_keys)
 }
 
+#[derive(Debug, Clone)]
+struct TableMeta {
+    columns: Vec<String>,
+    pk: Vec<String>,
+    unique: Option<Vec<String>>,
+}
+
+type TableMetaCache = HashMap<(Dialect, String), Arc<TableMeta>>;
+static TABLE_META_CACHE: OnceLock<Mutex<TableMetaCache>> = OnceLock::new();
+
+fn table_meta_cache() -> &'static Mutex<TableMetaCache> {
+    TABLE_META_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 查询表列/主键/首个唯一约束（缓存）。用于对齐 Python `_filter_cols` + `_default_conflict_keys`。
+async fn load_table_meta(pool: &AnyPool, table: &str) -> AppResult<Arc<TableMeta>> {
+    validate_ident(table)?;
+    let d = dialect();
+    if let Some(m) = table_meta_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(d, table.to_string()))
+        .cloned()
+    {
+        return Ok(m);
+    }
+    let mut columns: Vec<String> = Vec::new();
+    let mut pk: Vec<String> = Vec::new();
+    let mut unique: Option<Vec<String>> = None;
+    match d {
+        Dialect::Sqlite => {
+            let rows = fetch_all(
+                pool,
+                "SELECT name, pk FROM pragma_table_info(?) ORDER BY cid",
+                &[DbVal::text(table)],
+            )
+            .await?;
+            for r in rows {
+                let Some(name) = r.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                columns.push(name.to_string());
+                let is_pk = r
+                    .get("pk")
+                    .map(|v| v.as_i64().unwrap_or(0) != 0)
+                    .unwrap_or(false);
+                if is_pk {
+                    pk.push(name.to_string());
+                }
+            }
+            if pk.is_empty() {
+                if let Ok(idxs) = fetch_all(
+                    pool,
+                    "SELECT name FROM pragma_index_list(?) WHERE \"unique\" = 1 ORDER BY seq",
+                    &[DbVal::text(table)],
+                )
+                .await
+                {
+                    for idx in idxs {
+                        let Some(ix_name) = idx.get("name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if let Ok(cols) = fetch_all(
+                            pool,
+                            "SELECT name FROM pragma_index_info(?) ORDER BY seqno",
+                            &[DbVal::text(ix_name)],
+                        )
+                        .await
+                        {
+                            let cols_vec: Vec<String> = cols
+                                .iter()
+                                .filter_map(|r| {
+                                    r.get("name").and_then(Value::as_str).map(str::to_string)
+                                })
+                                .collect();
+                            if !cols_vec.is_empty() {
+                                unique = Some(cols_vec);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Dialect::MySql => {
+            let rows = fetch_all(
+                pool,
+                "SELECT COLUMN_NAME AS name, COLUMN_KEY AS ckey FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+                &[DbVal::text(table)],
+            )
+            .await?;
+            for r in rows {
+                let Some(name) = r.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                columns.push(name.to_string());
+                if r.get("ckey").and_then(Value::as_str) == Some("PRI") {
+                    pk.push(name.to_string());
+                }
+            }
+            if pk.is_empty() {
+                if let Ok(rows) = fetch_all(
+                    pool,
+                    "SELECT INDEX_NAME AS idx, COLUMN_NAME AS col FROM information_schema.STATISTICS \
+                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND NON_UNIQUE = 0 \
+                       AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME, SEQ_IN_INDEX",
+                    &[DbVal::text(table)],
+                )
+                .await
+                {
+                    let mut cur_idx = String::new();
+                    let mut cur_cols: Vec<String> = Vec::new();
+                    for r in rows {
+                        let idx = r.get("idx").and_then(Value::as_str).unwrap_or("");
+                        let col = r.get("col").and_then(Value::as_str).unwrap_or("");
+                        if col.is_empty() {
+                            continue;
+                        }
+                        if !cur_idx.is_empty() && idx != cur_idx {
+                            break;
+                        }
+                        cur_idx = idx.to_string();
+                        cur_cols.push(col.to_string());
+                    }
+                    if !cur_cols.is_empty() {
+                        unique = Some(cur_cols);
+                    }
+                }
+            }
+        }
+        Dialect::Postgres => {
+            let rows = fetch_all(
+                pool,
+                "SELECT a.attname AS name, EXISTS (SELECT 1 FROM pg_index i \
+                   WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY(i.indkey)) AS pk \
+                 FROM pg_attribute a WHERE a.attrelid = to_regclass(?) AND a.attnum > 0 \
+                   AND NOT a.attisdropped ORDER BY a.attnum",
+                &[DbVal::text(table)],
+            )
+            .await?;
+            for r in rows {
+                let Some(name) = r.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                columns.push(name.to_string());
+                let is_pk = match r.get("pk") {
+                    Some(Value::Bool(b)) => *b,
+                    Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+                    Some(Value::String(s)) => matches!(s.as_str(), "t" | "true" | "1"),
+                    _ => false,
+                };
+                if is_pk {
+                    pk.push(name.to_string());
+                }
+            }
+            if pk.is_empty() {
+                if let Ok(rows) = fetch_all(
+                    pool,
+                    "SELECT ic.relname AS idx, a.attname AS col FROM pg_index i \
+                     JOIN pg_class ic ON ic.oid = i.indexrelid \
+                     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+                     WHERE i.indrelid = to_regclass(?) AND i.indisunique AND NOT i.indisprimary \
+                     ORDER BY ic.relname, array_position(i.indkey, a.attnum)",
+                    &[DbVal::text(table)],
+                )
+                .await
+                {
+                    let mut cur_idx = String::new();
+                    let mut cur_cols: Vec<String> = Vec::new();
+                    for r in rows {
+                        let idx = r.get("idx").and_then(Value::as_str).unwrap_or("");
+                        let col = r.get("col").and_then(Value::as_str).unwrap_or("");
+                        if col.is_empty() {
+                            continue;
+                        }
+                        if !cur_idx.is_empty() && idx != cur_idx {
+                            break;
+                        }
+                        cur_idx = idx.to_string();
+                        cur_cols.push(col.to_string());
+                    }
+                    if !cur_cols.is_empty() {
+                        unique = Some(cur_cols);
+                    }
+                }
+            }
+        }
+    }
+    if columns.is_empty() {
+        return Err(AppError::Other(format!(
+            "表 {table} 不存在或无法读取列信息"
+        )));
+    }
+    let meta = Arc::new(TableMeta {
+        columns,
+        pk,
+        unique,
+    });
+    table_meta_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((d, table.to_string()), meta.clone());
+    Ok(meta)
+}
+
+/// 对齐 Python `_filter_cols` + `_default_conflict_keys`：裁剪未知列并推导冲突键。
+fn prepare_upsert_parts(
+    meta: &TableMeta,
+    table: &str,
+    row: &RowMap,
+    conflict_keys: &[&str],
+) -> AppResult<Option<(RowMap, Vec<String>)>> {
+    let known: HashSet<&str> = meta.columns.iter().map(String::as_str).collect();
+    let filtered: RowMap = row
+        .iter()
+        .filter(|(k, _)| known.contains(k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if filtered.is_empty() {
+        return Ok(None);
+    }
+    let keys: Vec<String> = if !conflict_keys.is_empty() {
+        conflict_keys.iter().map(|k| k.to_string()).collect()
+    } else if !meta.pk.is_empty() {
+        meta.pk.clone()
+    } else if let Some(u) = &meta.unique {
+        u.clone()
+    } else {
+        return Err(AppError::Other(format!(
+            "表 {table} 没有主键或唯一约束，无法 upsert"
+        )));
+    };
+    for k in &keys {
+        validate_ident(k)?;
+    }
+    Ok(Some((filtered, keys)))
+}
+
 /// 通用单行 upsert（与 Python `db.upsert(conn, table, values)` 等价）
 pub async fn upsert_row(
     pool: &AnyPool,
@@ -895,23 +1137,21 @@ pub async fn upsert_row(
     row: &RowMap,
     conflict_keys: &[&str],
 ) -> AppResult<()> {
-    validate_ident(table)?;
     if row.is_empty() {
         return Ok(());
     }
-    let cols: Vec<&str> = row.keys().map(String::as_str).collect();
-    for c in &cols {
-        validate_ident(c)?;
-    }
-    for k in conflict_keys {
-        validate_ident(k)?;
-    }
-    let sql = upsert_sql(table, &cols, conflict_keys);
-    execute(pool, &sql, &row_binds(row)).await?;
+    let meta = load_table_meta(pool, table).await?;
+    let Some((filtered, keys)) = prepare_upsert_parts(&meta, table, row, conflict_keys)? else {
+        return Ok(());
+    };
+    let keys_ref: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let cols: Vec<&str> = filtered.keys().map(String::as_str).collect();
+    let sql = upsert_sql(table, &cols, &keys_ref);
+    execute(pool, &sql, &row_binds(&filtered)).await?;
     Ok(())
 }
 
-/// 批量 upsert（单事务；任一行失败整体回滚）
+/// 批量 upsert（单事务；按列集合分组、同组复用语句；任一行失败整体回滚）
 pub async fn upsert_many(
     pool: &AnyPool,
     table: &str,
@@ -921,9 +1161,46 @@ pub async fn upsert_many(
     if rows.is_empty() {
         return Ok(0);
     }
-    let mut tx = pool.begin().await?;
+    let meta = load_table_meta(pool, table).await?;
+    let mut groups: HashMap<Vec<String>, Vec<RowMap>> = HashMap::new();
+    let mut order: Vec<Vec<String>> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
     for row in rows {
-        upsert_row_tx(&mut tx, table, row, conflict_keys).await?;
+        if let Some((filtered, row_keys)) = prepare_upsert_parts(&meta, table, row, conflict_keys)?
+        {
+            if keys.is_empty() {
+                keys = row_keys;
+            }
+            let cols: Vec<String> = filtered.keys().cloned().collect();
+            if !groups.contains_key(&cols) {
+                order.push(cols.clone());
+            }
+            groups.entry(cols).or_default().push(filtered);
+        }
+    }
+    if groups.is_empty() {
+        return Ok(rows.len());
+    }
+    let mut tx = pool.begin().await?;
+    for cols in order {
+        let group = &groups[&cols];
+        let keys_ref: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let cols_ref: Vec<&str> = cols.iter().map(String::as_str).collect();
+        let base_sql = upsert_sql(table, &cols_ref, &keys_ref);
+        for row in group {
+            let binds = row_binds(row);
+            let (sql, vals) = prepare_sql_binds(&base_sql, &binds);
+            let mut q = sqlx::query(&sql);
+            for b in vals {
+                q = match b {
+                    DbVal::Null => q.bind(Option::<String>::None),
+                    DbVal::Int(v) => q.bind(v),
+                    DbVal::Real(v) => q.bind(v),
+                    DbVal::Text(s) => q.bind(s.as_str()),
+                };
+            }
+            q.execute(&mut *tx).await?;
+        }
     }
     tx.commit().await?;
     Ok(rows.len())
@@ -933,21 +1210,19 @@ async fn upsert_row_tx(
     tx: &mut sqlx::Transaction<'_, Any>,
     table: &str,
     row: &RowMap,
-    conflict_keys: &[&str],
+    keys: &[String],
 ) -> AppResult<()> {
     validate_ident(table)?;
     if row.is_empty() {
         return Ok(());
     }
+    let keys_ref: Vec<&str> = keys.iter().map(String::as_str).collect();
     let cols: Vec<&str> = row.keys().map(String::as_str).collect();
     for c in &cols {
         validate_ident(c)?;
     }
-    for k in conflict_keys {
-        validate_ident(k)?;
-    }
     let binds = row_binds(row);
-    let (sql, vals) = prepare_sql_binds(&upsert_sql(table, &cols, conflict_keys), &binds);
+    let (sql, vals) = prepare_sql_binds(&upsert_sql(table, &cols, &keys_ref), &binds);
     let mut q = sqlx::query(&sql);
     for b in vals {
         q = match b {
@@ -970,6 +1245,13 @@ pub async fn replace_rows(
     rows: &[RowMap],
     conflict_keys: &[&str],
 ) -> AppResult<usize> {
+    let meta = load_table_meta(pool, table).await?;
+    let mut prepared: Vec<(RowMap, Vec<String>)> = Vec::new();
+    for row in rows {
+        if let Some(p) = prepare_upsert_parts(&meta, table, row, conflict_keys)? {
+            prepared.push(p);
+        }
+    }
     let mut tx = pool.begin().await?;
     let (sql, vals) = prepare_sql_binds(delete_sql, delete_binds);
     let mut q = sqlx::query(&sql);
@@ -982,8 +1264,8 @@ pub async fn replace_rows(
         };
     }
     q.execute(&mut *tx).await?;
-    for row in rows {
-        upsert_row_tx(&mut tx, table, row, conflict_keys).await?;
+    for (row, keys) in &prepared {
+        upsert_row_tx(&mut tx, table, row, keys).await?;
     }
     tx.commit().await?;
     Ok(rows.len())
@@ -2052,10 +2334,7 @@ mod tests {
             "INSERT INTO `t` (`code`) VALUES (?) ON DUPLICATE KEY UPDATE `code` = `code`"
         );
         let pg = upsert_sql_for(Dialect::Postgres, "t", &["code"], &["code"]);
-        assert_eq!(
-            pg,
-            "INSERT INTO \"t\" (\"code\") VALUES (?) ON CONFLICT(\"code\") DO NOTHING"
-        );
+        assert_eq!(pg, "INSERT INTO \"t\" (\"code\") VALUES (?)");
     }
 
     #[test]
@@ -2138,6 +2417,165 @@ mod tests {
         // 再次执行必须幂等（模拟每次启动）
         migrate_legacy(&pool).await.expect("second migrate");
         ensure_indexes(&pool).await.expect("second ensure indexes");
+        pool.close().await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn upsert_filters_columns_defaults_conflict_keys_and_groups_rows() {
+        use serde_json::json;
+        sqlx::any::install_default_drivers();
+        set_dialect(Dialect::Sqlite);
+        let path = std::env::temp_dir().join(format!(
+            "oneday-rs-upsert-test-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_file(&path);
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .expect("connect temp sqlite");
+        for sql in [
+            "CREATE TABLE upsert_pk (code TEXT PRIMARY KEY, name TEXT, val INTEGER)",
+            "CREATE TABLE upsert_uniq (code TEXT NOT NULL, day TEXT NOT NULL, val INTEGER, UNIQUE(code, day))",
+            "CREATE TABLE upsert_only_pk (code TEXT PRIMARY KEY)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        // 未知列裁剪 + 缺省冲突键（主键）+ 更新已有行
+        let row1 = json_map([
+            ("code", json!("000001")),
+            ("name", json!("平安银行")),
+            ("val", json!(1)),
+            ("unknown_col", json!("drop-me")),
+        ]);
+        upsert_row(&pool, "upsert_pk", &row1, &[]).await.unwrap();
+        upsert_row(
+            &pool,
+            "upsert_pk",
+            &json_map([("code", json!("000001")), ("val", json!(2))]),
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fetch_scalar_f64(
+                &pool,
+                "SELECT val FROM upsert_pk WHERE code = ?",
+                &[t("000001")]
+            )
+            .await
+            .unwrap(),
+            Some(2.0)
+        );
+        assert_eq!(
+            fetch_scalar_str(
+                &pool,
+                "SELECT name FROM upsert_pk WHERE code = ?",
+                &[t("000001")]
+            )
+            .await
+            .unwrap()
+            .as_deref(),
+            Some("平安银行")
+        );
+        // 无主键表退到首个唯一约束
+        upsert_row(
+            &pool,
+            "upsert_uniq",
+            &json_map([
+                ("code", json!("600000")),
+                ("day", json!("20260101")),
+                ("val", json!(5)),
+            ]),
+            &[],
+        )
+        .await
+        .unwrap();
+        upsert_row(
+            &pool,
+            "upsert_uniq",
+            &json_map([
+                ("code", json!("600000")),
+                ("day", json!("20260101")),
+                ("val", json!(6)),
+            ]),
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM upsert_uniq", &[])
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            fetch_scalar_f64(
+                &pool,
+                "SELECT val FROM upsert_uniq WHERE code = ? AND day = ?",
+                &[t("600000"), t("20260101")]
+            )
+            .await
+            .unwrap(),
+            Some(6.0)
+        );
+        // 批量 upsert：异构列分组写入
+        upsert_many(
+            &pool,
+            "upsert_pk",
+            &[
+                json_map([("code", json!("000002")), ("name", json!("万科A"))]),
+                json_map([("code", json!("000003")), ("val", json!(7))]),
+                json_map([
+                    ("code", json!("000001")),
+                    ("val", json!(9)),
+                    ("extra", json!(1)),
+                ]),
+            ],
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM upsert_pk", &[])
+                .await
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            fetch_scalar_f64(
+                &pool,
+                "SELECT val FROM upsert_pk WHERE code = ?",
+                &[t("000001")]
+            )
+            .await
+            .unwrap(),
+            Some(9.0)
+        );
+        // 仅键列：SQLite/PG 普通 INSERT，唯一冲突应报错（对齐 Python）
+        upsert_row(
+            &pool,
+            "upsert_only_pk",
+            &json_map([("code", json!("600000"))]),
+            &[],
+        )
+        .await
+        .unwrap();
+        assert!(upsert_row(
+            &pool,
+            "upsert_only_pk",
+            &json_map([("code", json!("600000"))]),
+            &[],
+        )
+        .await
+        .is_err());
         pool.close().await;
         let _ = std::fs::remove_file(&path);
     }

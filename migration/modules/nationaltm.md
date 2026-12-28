@@ -59,3 +59,7 @@
 - 分析引擎：股东 SQL/循环限定 `report_type=TOP10` 且过滤北交所；历史成本日期 fallback 补 `calc_date/report end_date`；VWAP 市场行按票缓存消除 N+1。
 - 抓取：`save_shareholders/save_fundamentals/get_target_codes` 等过滤北交所；`save_daily_kline_full` 非 full 迁移期跳过、full 扩展起始日期、单事务 `replace_rows` 替换、写入后同步因子；新增 `refetch_raw_kline`；`fix_stock` 跳过北交所。
 - history trace 归一化字段与 `api_row_to_rowmap` 双向兼容（原始 `END_DATE/HOLD_NUM` 与归一化 `end_date/hold_amount`）。
+
+## 2026-12-28 P2 收尾
+- `repair_analysis_inner` 已预加载最新交易日、复权因子与 `nt_market_data` 行情，改用 `get_multi_window_vwap_preloaded` 纯内存计算（不再逐行查询；与 `run_analysis` 的 market_cache 优化对齐）。
+- `save_daily_kline_full` mock 分支已核实与 Python `fetch.py` 一致（mock 不执行 full 删除；真实抓取路径已用 `replace_rows` 单事务替换）。

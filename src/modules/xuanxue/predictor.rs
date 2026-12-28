@@ -58,6 +58,9 @@ async fn kline_dates_before(
 #[derive(Debug, Clone)]
 struct KLineDay {
     close: f64,
+    open: f64,
+    high: f64,
+    low: f64,
     raw_close: f64,
     volume: f64,
     amount: f64,
@@ -78,7 +81,7 @@ async fn day_kline(
     let rows = db::fetch_all(
         pool,
         &format!(
-            "SELECT date, code, close, volume, amount, turnover \
+            "SELECT date, code, close, open, high, low, volume, amount, turnover \
              FROM daily_kline WHERE date IN ({ph})"
         ),
         &binds,
@@ -99,6 +102,9 @@ async fn day_kline(
             c.to_string(),
             KLineDay {
                 close: num("close"),
+                open: num("open"),
+                high: num("high"),
+                low: num("low"),
                 raw_close: num("close"),
                 volume: num("volume"),
                 amount: num("amount"),
@@ -127,6 +133,12 @@ async fn day_kline(
                         let anchor = series.latest();
                         k.close = crate::adjust::adjust_price(Some(k.raw_close), f, "qfq", anchor)
                             .unwrap_or(k.close);
+                        k.open = crate::adjust::adjust_price(Some(k.open), f, "qfq", anchor)
+                            .unwrap_or(k.open);
+                        k.high = crate::adjust::adjust_price(Some(k.high), f, "qfq", anchor)
+                            .unwrap_or(k.high);
+                        k.low = crate::adjust::adjust_price(Some(k.low), f, "qfq", anchor)
+                            .unwrap_or(k.low);
                     }
                 }
             }

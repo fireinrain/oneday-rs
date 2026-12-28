@@ -1256,6 +1256,10 @@ async fn bj_purge_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    static BJ_HTTP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn backup_dir_constant_matches_source() {
@@ -1265,5 +1269,266 @@ mod tests {
     #[test]
     fn keep_minutes_constant() {
         assert_eq!(BACKUP_KEEP_MIN, 60);
+    }
+
+    async fn read_json(resp: axum::response::Response) -> (StatusCode, Value) {
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap_or_default();
+        let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn bj_purge_http_contract_auth_validation_tasks_and_polling() {
+        let _guard = BJ_HTTP_LOCK.lock().await;
+        let tmp = std::env::temp_dir().join(format!(
+            "oneday-bj-http-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        db::set_dialect(Dialect::Sqlite);
+        let cfg =
+            crate::config::Config::for_test(&tmp, format!("sqlite://{}/stock.db", tmp.display()));
+        let state = AppState::new(cfg).await.expect("state");
+        state.bootstrap_security().await;
+        *bj_cell().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        price_migrate::set_test_running(false);
+        let user_id = db::fetch_scalar_i64(
+            &state.db,
+            "SELECT id FROM users WHERE role = 'super_admin' LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let token = crate::security::create_session(&state, user_id)
+            .await
+            .unwrap();
+        crate::security::create_user(
+            &state,
+            "viewer",
+            "viewer@example.com",
+            "pw123456",
+            "viewer",
+            "V",
+        )
+        .await
+        .unwrap();
+        let viewer_id = db::fetch_scalar_i64(
+            &state.db,
+            "SELECT id FROM users WHERE username = ?",
+            &[DbVal::text("viewer")],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let viewer_token = crate::security::create_session(&state, viewer_id)
+            .await
+            .unwrap();
+        db::execute(
+            &state.db,
+            "INSERT INTO limit_up_pool (date, code, name) VALUES (?, ?, ?)",
+            &[
+                DbVal::text("20260101"),
+                DbVal::text("830799"),
+                DbVal::text("bj"),
+            ],
+        )
+        .await
+        .unwrap();
+        let app = crate::app::build_app(state.clone());
+
+        // 未登录 → 401（全站登录门禁）
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/data/bj-purge/not-exist")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["message"], "需要登录");
+
+        // viewer 非超管 → 403
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/data/bj-purge")
+            .header("Authorization", format!("Bearer {viewer_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], 403);
+
+        // 非法 dry_run → 422（Pydantic 风格）
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/data/bj-purge?dry_run=notabool")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["code"], 422);
+        assert!(body["message"].as_str().unwrap_or("").contains("dry_run"));
+
+        // 自动迁移运行中 → 409
+        price_migrate::set_test_running(true);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/data/bj-purge?dry_run=true")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+        price_migrate::set_test_running(false);
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["message"], "数据迁移进行中，请稍后再清理北交所数据");
+
+        // dry_run 任务：返回 running + 轮询到 done，预览计数且不删库
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/data/bj-purge?dry_run=true")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        let task_id = body["data"]["task_id"].as_str().unwrap().to_string();
+        assert!(
+            task_id.starts_with("bj") && task_id.len() == 16,
+            "task_id={task_id}"
+        );
+        assert_eq!(body["data"]["status"], "running");
+        assert_eq!(body["data"]["dry_run"], true);
+        let mut polled = body;
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let req = Request::builder()
+                .method("GET")
+                .uri(format!("/api/data/bj-purge/{task_id}"))
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let (status, b) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+            assert_eq!(status, StatusCode::OK);
+            polled = b;
+            if polled["data"]["finished"] == true {
+                break;
+            }
+        }
+        let data = &polled["data"];
+        assert_eq!(data["status"], "done");
+        assert_eq!(data["finished"], true);
+        assert_eq!(data["dry_run"], true);
+        assert_eq!(data["deleted"], 1);
+        assert_eq!(data["tables"]["limit_up_pool"], 1);
+        assert!(data["created"].as_str().unwrap().contains('+'));
+        assert_eq!(
+            db::count(
+                &state.db,
+                "SELECT COUNT(*) FROM limit_up_pool WHERE code = ?",
+                &[DbVal::text("830799")]
+            )
+            .await
+            .unwrap(),
+            1
+        );
+
+        // 未知 / 不匹配 task_id → 404 task not found
+        for bad in ["bj-unknown", "bj-mismatch"] {
+            let req = Request::builder()
+                .method("GET")
+                .uri(format!("/api/data/bj-purge/{bad}"))
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let (status, body) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body["message"], "task not found");
+        }
+
+        // 实际清理任务：删除 BJ 存量并写入 meta
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/data/bj-purge?dry_run=false")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        let task_id = body["data"]["task_id"].as_str().unwrap().to_string();
+        assert_eq!(body["data"]["dry_run"], false);
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let req = Request::builder()
+                .method("GET")
+                .uri(format!("/api/data/bj-purge/{task_id}"))
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let (_, b) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+            if b["data"]["finished"] == true {
+                assert_eq!(b["data"]["status"], "done");
+                assert_eq!(b["data"]["deleted"], 1);
+                assert_eq!(b["data"]["rebuilt_kline_year"], false);
+                assert_eq!(b["data"]["rebuilt_call_auction_days"], 0);
+                break;
+            }
+        }
+        assert_eq!(
+            db::count(
+                &state.db,
+                "SELECT COUNT(*) FROM limit_up_pool WHERE code = ?",
+                &[DbVal::text("830799")]
+            )
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            db::get_meta(&state.db, "bj_purged_v1")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        // 已有未完成任务：直接返回现有 task_id + running + message
+        {
+            let mut g = bj_cell().lock().unwrap_or_else(|e| e.into_inner());
+            g.replace(BJPurgeState {
+                task_id: "bj-running".into(),
+                status: "running".into(),
+                finished: false,
+                dry_run: true,
+                tables: json!({}),
+                created: "2026-01-01T00:00:00+08:00".into(),
+                ..Default::default()
+            });
+        }
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/data/bj-purge?dry_run=false")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = read_json(app.clone().oneshot(req).await.unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["task_id"], "bj-running");
+        assert_eq!(body["data"]["status"], "running");
+        assert_eq!(body["data"]["dry_run"], true);
+        assert_eq!(
+            body["data"]["message"],
+            "已有北交所清理任务在运行，请等待或沿用当前 task_id 轮询"
+        );
+        *bj_cell().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

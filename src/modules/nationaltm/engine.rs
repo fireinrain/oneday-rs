@@ -703,12 +703,72 @@ async fn repair_analysis_inner(state: &AppState) -> AppResult<i64> {
         .filter(|r| !crate::codes::is_bj_ts_code(str_(r, "ts_code")))
         .collect();
     let mut updated = 0i64;
+    // 预加载最新交易日、复权因子与行情，避免逐行查询（对齐 Python run_repair_analysis）
+    let mut latest_dates: HashMap<String, String> = HashMap::new();
+    if let Ok(latest_rows) = db::fetch_all(
+        &state.db,
+        "SELECT t1.ts_code, t1.close, t1.trade_date FROM nt_market_data t1 \
+         INNER JOIN (SELECT ts_code, MAX(trade_date) AS max_date FROM nt_market_data GROUP BY ts_code) t2 \
+           ON t1.ts_code = t2.ts_code AND t1.trade_date = t2.max_date",
+        &[],
+    )
+    .await
+    {
+        for r in latest_rows {
+            if opt_num(&r, "close").filter(|v| *v != 0.0).is_some() {
+                if let (Some(c), Some(d)) = (
+                    r.get("ts_code").and_then(Value::as_str),
+                    r.get("trade_date").and_then(Value::as_str),
+                ) {
+                    latest_dates.insert(c.to_string(), d.to_string());
+                }
+            }
+        }
+    }
+    let wanted_codes: Vec<String> = {
+        let mut set = HashSet::new();
+        for r in &rows {
+            let c = str_(r, "ts_code");
+            if !c.is_empty() {
+                set.insert(c.to_string());
+            }
+        }
+        set.into_iter().collect()
+    };
+    let code6s: Vec<String> = {
+        let mut set = HashSet::new();
+        for c in &wanted_codes {
+            set.insert(c.split('.').next().unwrap_or(c).to_string());
+        }
+        set.into_iter().collect()
+    };
+    let factor_by_code6 = crate::store::load_factor_series(&state.db, &code6s)
+        .await
+        .unwrap_or_default();
+    let mut series_map: HashMap<String, crate::adjust::FactorSeries> = HashMap::new();
+    let mut market_cache: HashMap<String, Vec<RowMap>> = HashMap::new();
+    for ts_code in &wanted_codes {
+        let code6 = ts_code.split('.').next().unwrap_or(ts_code);
+        series_map.insert(
+            ts_code.clone(),
+            factor_by_code6.get(code6).cloned().unwrap_or_default(),
+        );
+        let mr = load_market_rows(state, ts_code).await;
+        market_cache.insert(ts_code.clone(), mr);
+    }
     let mut tx = state.db.begin().await?;
     for r in &rows {
         let ts_code = str_(r, "ts_code");
         let end_date = str_(r, "period_end");
         let curr_price = num(r, "curr_price");
-        let window_vwap = get_multi_window_vwap(state, ts_code, end_date).await?;
+        let series = series_map.get(ts_code).cloned().unwrap_or_default();
+        let latest_date = latest_dates
+            .get(ts_code)
+            .map(String::as_str)
+            .unwrap_or(end_date);
+        let market_rows = market_cache.get(ts_code).map(Vec::as_slice).unwrap_or(&[]);
+        let window_vwap =
+            get_multi_window_vwap_preloaded(ts_code, end_date, &series, latest_date, market_rows);
         let w60 = window_vwap.get(&60).copied().unwrap_or(0.0);
         if w60 > 0.0 {
             let opt_cost = py_round(w60 * COST_OPT_FACTOR, 2);
