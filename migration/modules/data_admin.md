@@ -159,3 +159,9 @@
 - `db::upsert_row/upsert_many/replace_rows` 对齐 Python `_filter_cols`/`_default_conflict_keys`：未知列裁剪、缺省主键/唯一约束冲突键推导、按列集合分组；SQLite/PG 无多余键列时保持普通 INSERT。单测 `upsert_filters_columns_defaults_conflict_keys_and_groups_rows`。
 - 自动迁移对齐：进度回调、NT 迁移延迟分析、历史成本 full 重算与三态完成 message、启动顺序（时区校验/无条件死票清理/mock 清理先于自动迁移）。
 - 启动与生命周期：README/配置补齐 `[tasks]`/`[wencai]`、任务池配置与 panic 隔离、`security` status 默认禁用；前端同步北交所清理 UI 与 `fmtWan`。
+
+## 2026-12-29 真实 1.8GB 存量库实测（Q-023）
+- 真实库副本 1,900,994,560 字节（原 51 表；`daily_kline=10,286,978`、`nt_market_data=2,322,469`、`limit_up_pool=22,785`、`stock_list=5,574`，无 `adj_factor`）。
+- Rust 启动自动迁移：51→58 表、创建 `adj_factor`/`call_auction_validation_cache` 等、`schema_version=3`、`kline_price_mode=migrating`、`nt_kline_price_mode=legacy_qfq`，业务表行数保持不变。
+- CLI：`migrate-kline-to-raw --dry-run --limit 3` → `codes=5237, pending=3, mode=legacy_qfq, status=dry_run`；`migrate-nt-kline-to-raw --dry-run --limit 3` → `market_codes=1548, market_rows=2322469, target_codes=0, status=dry_run`；真实单票 `--codes 000001 --limit 1` → `status=migrated, rows=3157, mode=raw`，`adj_factor(000001)=32`、最新日线 `20261228` 写入成功（外部行情源在线）。
+- 未在本次会话跑完 5237 只全量后台迁移（预计数小时且受外部源限流），全量完成仍归 Q-023 说明项。

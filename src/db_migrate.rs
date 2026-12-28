@@ -261,7 +261,7 @@ async fn table_names(pool: &AnyPool, d: Dialect) -> Result<Vec<String>, String> 
             "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name"
         }
         Dialect::Postgres => {
-            "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name"
+            "SELECT table_name::text AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name"
         }
     };
     let rows = sqlx::query(sql)
@@ -317,7 +317,7 @@ async fn table_columns(pool: &AnyPool, d: Dialect, table: &str) -> Result<Vec<St
                 .collect())
         }
         Dialect::Postgres => {
-            let sql = "SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position";
+            let sql = "SELECT column_name::text AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position";
             let rows = sqlx::query(sql)
                 .bind(table)
                 .fetch_all(pool)
@@ -422,6 +422,19 @@ fn conv_value(v: &Value, target_type: &str, table: &str, col: &str) -> Result<Va
     }
 }
 
+/// 生成单个单元格的 SQL 片段：NULL 直接内联 `NULL`；非空绑定按方言返回占位符。
+fn cell_placeholder(d: Dialect, next_bind: &mut usize, is_null: bool) -> Option<String> {
+    if is_null {
+        return None;
+    }
+    let p = match d {
+        Dialect::Postgres => format!("${next_bind}"),
+        _ => "?".to_string(),
+    };
+    *next_bind += 1;
+    Some(p)
+}
+
 fn bind_json<'q>(
     q: sqlx::query::Query<'q, Any, AnyArguments<'q>>,
     v: &'q Value,
@@ -441,16 +454,6 @@ fn bind_json<'q>(
     }
 }
 
-fn placeholders(d: Dialect, n: usize, offset: usize) -> String {
-    match d {
-        Dialect::Postgres => (0..n)
-            .map(|i| format!("${}", offset + i + 1))
-            .collect::<Vec<_>>()
-            .join(", "),
-        _ => vec!["?"; n].join(", "),
-    }
-}
-
 async fn flush_batch(
     dst: &AnyPool,
     d: Dialect,
@@ -461,18 +464,32 @@ async fn flush_batch(
     if rows.is_empty() {
         return Ok(());
     }
-    let per_row = cols.len();
     let col_list = cols
         .iter()
         .map(|c| quote(d, c))
         .collect::<Vec<_>>()
         .join(", ");
-    let ph = placeholders(d, per_row, 0);
-    let row_ph = format!("({ph})");
-    let values_sql = vec![row_ph; rows.len()].join(", ");
+    // NULL 直接内联为 SQL NULL，避免 sqlx Any 把 Option<String>::None 绑定成 TEXT
+    // 导致 PostgreSQL 对 bigint/double 列报 "expression is of type text"。
+    let mut bind_vals: Vec<&Value> = Vec::new();
+    let mut next_bind = 1usize;
+    let mut row_sql: Vec<String> = Vec::with_capacity(rows.len());
+    for r in rows {
+        let mut cells: Vec<String> = Vec::with_capacity(r.len());
+        for v in r {
+            if let Some(ph) = cell_placeholder(d, &mut next_bind, v.is_null()) {
+                cells.push(ph);
+                bind_vals.push(v);
+            } else {
+                cells.push("NULL".to_string());
+            }
+        }
+        row_sql.push(format!("({})", cells.join(", ")));
+    }
     let mut sql = format!(
-        "INSERT INTO {} ({col_list}) VALUES {values_sql}",
-        quote(d, table)
+        "INSERT INTO {} ({col_list}) VALUES {}",
+        quote(d, table),
+        row_sql.join(", ")
     );
     match d {
         Dialect::MySql => {
@@ -482,8 +499,7 @@ async fn flush_batch(
         _ => sql.push_str(" ON CONFLICT DO NOTHING"),
     }
     let mut q = sqlx::query(&sql);
-    let flat: Vec<&Value> = rows.iter().flat_map(|r| r.iter()).collect();
-    for v in flat {
+    for v in bind_vals {
         q = bind_json(q, v);
     }
     q.execute(dst).await.map_err(|e| e.to_string())?;
@@ -1135,5 +1151,25 @@ mod tests {
         let same = migrate_database(&src_url, &src_url, 500, true, true, None, |_, _| {}).await;
         assert!(same.is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cell_placeholder_inlines_null_and_advances_bind_for_pg() {
+        let mut next = 1usize;
+        assert_eq!(cell_placeholder(Dialect::Postgres, &mut next, true), None);
+        assert_eq!(
+            cell_placeholder(Dialect::Postgres, &mut next, false).as_deref(),
+            Some("$1")
+        );
+        assert_eq!(
+            cell_placeholder(Dialect::Postgres, &mut next, false).as_deref(),
+            Some("$2")
+        );
+        let mut next_m = 1usize;
+        assert_eq!(cell_placeholder(Dialect::MySql, &mut next_m, true), None);
+        assert_eq!(
+            cell_placeholder(Dialect::MySql, &mut next_m, false).as_deref(),
+            Some("?")
+        );
     }
 }

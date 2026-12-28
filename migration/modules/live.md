@@ -59,3 +59,8 @@
 ## 校验对齐（2026-12-24 晚）
 - `category`、`date` 使用 Pydantic pattern 文案；`filter_st` 改为严格布尔解析（非法值 422）；`pages/days/limit` 使用整数区间文案；`date` 缺失返回 `date: Field required`。
 - validation 场景对拍（47 步）覆盖 live 全部非法入参，0 差异。
+
+
+## 2026-12-29 热度代理在线验证（Q-023）
+- 真实上游 `http://wzslinker.top/companys/情绪为王-01八一热榜.html` 可达（HTTP 200，约 72KB HTML）。
+- Rust 真实服务在线实测：`GET /api/hot-rank/heat-list` → 200 `text/html; charset=utf-8`（约 72KB）；`GET /api/hot-rank/heat-proxy/companys/...` → 200 且 HTML 内 `/companys/` 已改写为 `/api/hot-rank/heat-proxy/companys/`；`POST /api/hot-rank/heat-proxy/companys/...` → 透传上游 405（该页面本身仅支持 GET；POST 转发/body 上限等契约由离线 mock 单测覆盖）。

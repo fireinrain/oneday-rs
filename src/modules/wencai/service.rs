@@ -367,20 +367,7 @@ pub async fn query(state: &AppState, body: &Value) -> AppResult<Value> {
     {
         Ok(u) => u,
         Err(e) => {
-            let mapped = if e.status == 502 && e.message == "问财查询失败，请稍后重试" {
-                e
-            } else {
-                let m = upstream::map_error_text(&e.message);
-                if e.message.contains("status_code=") || e.message.contains("分页接口") {
-                    upstream::UpstreamError {
-                        status: 422,
-                        message: e.message,
-                    }
-                } else {
-                    m
-                }
-            };
-            return Err(AppError::Http(mapped.status, mapped.message));
+            return Err(AppError::Http(e.status, e.message));
         }
     };
     let columns = build_columns(&up);

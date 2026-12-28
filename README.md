@@ -82,7 +82,8 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 | `STOCK_REPORT_REPO` / `GITHUB_REPO` | 日报仓库（`owner/repo`，`GITHUB_REPO` 优先） | `fireinrain/fight-for-stock` |
 | `GITHUB_BRANCH` | 日报仓库分支 | `master` |
 | `TASKS_WORKERS` / `TASKS_QUEUE_SIZE` / `TASKS_TIMEOUT_SEC` / `TASKS_SHUTDOWN_GRACE_SEC` / `TASKS_RESULT_TTL_SEC` / `TASKS_MAX_RETAINED` | 后台任务池参数（覆盖 `[tasks]`） | 4 / 64 / 7200 / 5 / 7200 / 1000 |
-| `WENCAI_COOKIE` / `WENCAI_PROXY_URL` / `WENCAI_TIMEOUT_SEC` / `WENCAI_MIN_INTERVAL_MS` / `WENCAI_MAX_RETRIES` | 问财上游配置（覆盖 `[wencai]`，Cookie 属敏感凭证请勿提交） | 空 / 空 / 25 / 500 / 1 |
+| `WENCAI_COOKIE` / `WENCAI_PROXY_URL` / `WENCAI_TIMEOUT_SEC` / `WENCAI_MIN_INTERVAL_MS` / `WENCAI_MAX_RETRIES` | 问财上游配置（`wencai-rs 0.1.2`，覆盖 `[wencai]`，Cookie 属敏感凭证请勿提交） | 空 / 空 / 25 / 500 / 1 |
+| `WENCAI_BASE_URL` | 问财网关/本地 mock 地址（默认 `https://www.iwencai.com`；HTTP 仅测试/内网） | `https://www.iwencai.com` |
 | `RUST_LOG` | 日志过滤 | `info,tower_http=warn,sqlx=warn` |
 
 启动日志只输出脱敏配置摘要，不打印 token / 密码。

@@ -866,87 +866,87 @@
   },
   "POST /api/wencai/query": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "GET /api/wencai/favorites": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "POST /api/wencai/favorites": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "DELETE /api/wencai/favorites/{fid}": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "GET /api/wencai/subscriptions": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "POST /api/wencai/subscriptions": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "PUT /api/wencai/subscriptions/{sid}": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "DELETE /api/wencai/subscriptions/{sid}": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "GET /api/wencai/subscriptions/{sid}": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "POST /api/wencai/subscriptions/{sid}/run": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "GET /api/wencai/subscriptions/{sid}/runs/{rid}": {
     "status": "VERIFIED",
-    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：wencai-rs mock 三端点（screener/robot/getDataList）查询映射/空结果/403 不重试/错误文案、参数归一化与缓存 key 向量、统计/代码提取；在线（2026-12-29）：真实 wencai-rs 匿名查询成功（主板且非ST 3053 条），Rust 真实服务 11 条 wencai 路由全部 HTTP 200（含订阅运行 success）",
+    "note": "上游已改用 wencai-rs 0.1.2（公开协议，支持 Q-017/Q-023 已在线验证）；受限/高频问句建议配置 WENCAI_COOKIE",
+    "verification": "离线与在线均已验证"
   },
   "GET /api/hot-rank/heat-list": {
     "status": "VERIFIED",
-    "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
-    "note": "离线契约测试通过；真实上游可达性见 Q-023；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：mock 转发/charset/Cache-Control/改写/失败页/HEAD/405/413/502 等单测；在线（2026-12-29）：真实上游 wzslinker.top 可达，heat-list 200 HTML 约72KB，heat-proxy GET 200 且改写生效，POST 透传上游 405（GET-only 页面）",
+    "note": "真实上游在线已验证（Q-023）；heat-proxy 仅允许 /companys/、/js/、/favicon.ico；白名单外 404",
+    "verification": "离线与在线均已验证"
   },
   "GET /api/hot-rank/heat-proxy/{subpath}": {
     "status": "VERIFIED",
-    "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
-    "note": "离线契约测试通过；真实上游可达性见 Q-023；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：mock 转发/charset/Cache-Control/改写/失败页/HEAD/405/413/502 等单测；在线（2026-12-29）：真实上游 wzslinker.top 可达，heat-list 200 HTML 约72KB，heat-proxy GET 200 且改写生效，POST 透传上游 405（GET-only 页面）",
+    "note": "真实上游在线已验证（Q-023）；heat-proxy 仅允许 /companys/、/js/、/favicon.ico；白名单外 404",
+    "verification": "离线与在线均已验证"
   },
   "POST /api/hot-rank/heat-proxy/{subpath}": {
     "status": "VERIFIED",
-    "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
-    "note": "离线契约测试通过；真实上游可达性见 Q-023；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
-    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
+    "test": "离线：mock 转发/charset/Cache-Control/改写/失败页/HEAD/405/413/502 等单测；在线（2026-12-29）：真实上游 wzslinker.top 可达，heat-list 200 HTML 约72KB，heat-proxy GET 200 且改写生效，POST 透传上游 405（GET-only 页面）",
+    "note": "真实上游在线已验证（Q-023）；heat-proxy 仅允许 /companys/、/js/、/favicon.ico；白名单外 404",
+    "verification": "离线与在线均已验证"
   },
   "POST /api/data/bj-purge": {
     "status": "VERIFIED",

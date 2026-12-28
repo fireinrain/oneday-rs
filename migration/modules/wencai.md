@@ -3,11 +3,21 @@
 - 对齐源：`app/wencai.py`、`app/routers/wencai.py`、`app/data/wencai_store.py`。
 - 已实现 11 条路由：查询、收藏增删查、策略订阅增删改查、手动运行、运行详情。
 - 已实现：参数归一化与校验文案、Python `json.dumps(sort_keys=True, ensure_ascii=False)` 兼容的 Redis 缓存 key、half-away-from-zero 统计舍入、复权收益计算、订阅到期调度循环。
-- 上游：直接实现问财 `get-robot-data` + `getDataList` 协议与 hexin-v token；配置读取环境变量 `WENCAI_COOKIE`、`WENCAI_PROXY_URL`、`WENCAI_TIMEOUT_SEC`、`WENCAI_MIN_INTERVAL_MS`、`WENCAI_MAX_RETRIES`。
+- 上游：**使用 `wencai-rs 0.1.2`（MIT）** 替代自实现 pywencai 协议；`src/modules/wencai/upstream.rs` 仅保留配置→`wencai_rs::Options`、`Client` 缓存（按 base_url/cookie/proxy/timeout/限流/重试指纹复用会话）、`wencai_rs::Result`→`UpstreamData` 与错误码文案映射。旧 hexin-v 编解码、预热/robot/dataList 请求与页面解析代码已全部删除。
+- 配置：`[wencai]` / 环境变量 `WENCAI_COOKIE`、`WENCAI_PROXY_URL`、`WENCAI_TIMEOUT_SEC`、`WENCAI_MIN_INTERVAL_MS`、`WENCAI_MAX_RETRIES`（由 `AppState` 启动注入）；新增 `WENCAI_BASE_URL` 仅用于网关/本地 mock（默认 `https://www.iwencai.com`，HTTP 自动启用 crate `allow_http`）。`socks5h://` 代理自动兼容归一为 crate 支持的 `socks5://`。
+- 错误映射：`NoComponents` → 502「问财没有返回可识别的结果…」；403/AntiBot → 429「问财拒绝了本次请求…」；401 → 429 要求配置有效 Cookie；429 → 429 访问过于频繁；业务 `status_code=` → 422 问财无法处理该问句；其它 HTTP 5xx → 502 HTTP n；`NoRows` → 空结果（rows=[]、total=None，正常 200）。
 - 数据库：SQLite/MySQL/PostgreSQL 三套 schema 已新增 `wencai_favorite`、`wencai_subscription`、`wencai_subscription_run`、`wencai_subscription_pick`，`SCHEMA_VERSION=3`。
-- 待验证：真实问财 Cookie/风控环境下的上游分页/多组件返回与列元数据尚未实测；状态标 `IMPLEMENTED`。
-
 
 ## 2026-12-28 最新 Python `bd971dc0` 对齐
 - 上游查询结果按股票代码过滤北交所并按 Python 规则扣减 `row_count`；`_picks_from_rows` 跳过 BJ；`save_run`、`latest_kline_many` 过滤 BJ。
 - 配置支持 `[wencai]` 与 `WENCAI_*` 环境变量（cookie/proxy/timeout/min_interval/max_retries），由 `AppState` 启动注入。
+
+## 2026-12-29 wencai-rs 替换与真实在线验收（Q-017/Q-023）
+- 移除自实现协议后，离线测试改为 axum mock（`wencai-rs` 三个端点 `/screener`、`/unifiedwap/unified-wap/v2/result/get-robot-data`、`/gateway/urp/v7/landing/getDataList`）：
+  - `wencai_rs_mock_query_maps_result_and_empty_rows`：列元数据 `column_order`（股票代码/最新价/股票简称）、`total=Some(1)`、rows 值、缓存 Client 复用、空 datas → 空结果；
+  - `upstream_403_maps_to_antibot_without_retry`：403 不重试直接映射 429；
+  - `error_text_mapping_matches_source_rules`：6 类错误文案规则。
+- 真实上游在线验收（本机外网、无 `WENCAI_COOKIE` 匿名访问，2026-12-29）：
+  - 真实 `wencai-rs` 查询「主板且非ST」：`row_count=3053`, `rows=3`, `pages_fetched=1`；「市盈率小于10」：`row_count=1717`；「股价大于1000元」：`row_count=1`。
+  - 启动 Rust 真实服务（临时 SQLite）逐一调用 11 条路由全部成功：`/query`（5 rows / 3053 count / 9 cols）、`/favorites` GET/POST/DELETE、`/subscriptions` GET/POST/PUT/GET detail/POST run/GET run detail/DELETE；订阅运行成功 `status=success, picked_count=1, row_count=1`。
+  - 注：无有效 `WENCAI_COOKIE` 时高频/受限问句仍可能触发风控；匿名成功不代表可无限频刷，保留限流、重试上限与 403 不重试。

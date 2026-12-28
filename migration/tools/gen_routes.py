@@ -131,8 +131,8 @@ def main():
     with open(os.path.join(ROOT, "migration", "API_COMPATIBILITY_MATRIX.md"), "w") as f:
         f.write("# API 兼容性矩阵\n\n")
         f.write("> 由 `migration/tools/gen_routes.py` 从 `migration/audit/openapi.json` 与 Python 路由扫描生成；迁移进展写入 `migration/route_status.json` 后重跑脚本。\n")
-        f.write("> 状态定义：`NOT_STARTED` / `IN_PROGRESS` / `IMPLEMENTED`（代码完成、契约验证未完成）/ `VERIFIED`（离线契约+集成测试通过；若标注 `OFFLINE_VERIFIED_ONLINE_PENDING` 表示真实外部服务/存量库在线验收仍待人工提供凭据与环境，见 NEEDS_CONFIRMATION Q-016/Q-017/Q-023）/ `BLOCKED` / `WONT_MIGRATE`。\n\n")
-        f.write("> `VERIFIED` 不等于在线验收全部完成：`Verification` 列区分「离线/本地已验证」与 `OFFLINE_VERIFIED_ONLINE_PENDING`。当前 pending：`wencai` 11 条、`hot-rank/heat*` 3 条依赖真实凭据/上游；`/api/data/status` 的 price_migration 状态字段离线已验证，真实存量库自动迁移在线验收 pending（Q-016/Q-017/Q-023）。\n\n")
+        f.write("> 状态定义：`NOT_STARTED` / `IN_PROGRESS` / `IMPLEMENTED`（代码完成、契约验证未完成）/ `VERIFIED`（离线契约+集成测试通过；若标注 `OFFLINE_VERIFIED_ONLINE_PENDING` 表示真实外部服务/存量库在线验收仍待完成，见 NEEDS_CONFIRMATION Q-016/Q-023）/ `BLOCKED` / `WONT_MIGRATE`。\n\n")
+        f.write("> `VERIFIED` 不等于在线验收全部完成：`Verification` 列区分「离线/本地已验证」「离线与在线均已验证」与 `OFFLINE_VERIFIED_ONLINE_PENDING`。`wencai` 11 条与 `hot-rank/heat*` 3 条已于 2026-12-29 完成真实上游在线验证（Q-017/Q-023）；当前 pending：`/api/data/status` 的 price_migration 状态字段离线已验证，真实 1.8GB 存量库全量后台迁移尚未跑完（已完启动自动迁移/干跑/单票真实迁移，Q-016/Q-023）。\n\n")
         f.write("| ID | Method | Path | Module | Handler | Auth/Role | Request schema | Status codes | Rust 状态 | 验证范围 | Contract test | Notes |\n")
         f.write("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         for r in rows:
