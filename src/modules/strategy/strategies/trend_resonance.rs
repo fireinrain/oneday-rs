@@ -648,10 +648,15 @@ pub async fn run(
             m.insert("strategy".into(), Value::from(STRATEGY));
             m.insert("mode".into(), Value::from(mode));
             m.insert("score".into(), Value::from(score));
-            m.insert(
-                "price".into(),
-                Value::from(row_f64(klines.last().unwrap_or(&Map::new()), "close").unwrap_or(0.0)),
-            );
+            let last_k = klines.last();
+            let price_v = last_k
+                .and_then(|k| {
+                    row_f64(k, "raw_close")
+                        .filter(|v| *v != 0.0)
+                        .or_else(|| row_f64(k, "close"))
+                })
+                .unwrap_or(0.0);
+            m.insert("price".into(), Value::from(price_v));
             m.insert("meta_json".into(), Value::from(meta_json));
             signals.push(m);
         }

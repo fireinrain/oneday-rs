@@ -200,33 +200,35 @@ async fn kline_5d(
     if prev.len() < 5 {
         return Ok(out);
     }
-    let mut date_set: Vec<String> = prev.clone();
-    date_set.push(date.to_string());
-    let code_ph = vec!["?"; codes.len()].join(",");
-    let date_ph = vec!["?"; date_set.len()].join(",");
-    let mut binds: Vec<crate::db::DbVal> = codes.iter().map(crate::db::DbVal::text).collect();
-    binds.extend(date_set.iter().map(crate::db::DbVal::text));
-    let rows = crate::db::fetch_all(
+    let start_d = prev.first().cloned().unwrap_or_else(|| date.to_string());
+    let mut rows_map = crate::store::get_kline_series_many_adjust(
         &state.db,
-        &format!("SELECT code, date, close, volume FROM daily_kline WHERE code IN ({code_ph}) AND date IN ({date_ph})"),
-        &binds,
+        &codes,
+        &start_d,
+        date,
+        &["code", "date", "close", "volume"],
+        "qfq",
     )
     .await?;
     let mut by_code: CodeKlineMap = HashMap::new();
-    for r in rows {
-        let c = r
-            .get("code")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let d = r
-            .get("date")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let close = r.get("close").and_then(Value::as_f64);
-        let vol = r.get("volume").and_then(Value::as_f64);
-        by_code.entry(c).or_default().insert(d, (close, vol));
+    for c in &codes {
+        if let Some(rows) = rows_map.remove(c) {
+            let mut m = HashMap::new();
+            for r in rows {
+                let d = r
+                    .get("date")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if d != date && !prev.contains(&d) {
+                    continue;
+                }
+                let close = r.get("close").and_then(Value::as_f64);
+                let vol = r.get("volume").and_then(Value::as_f64);
+                m.insert(d, (close, vol));
+            }
+            by_code.insert(c.clone(), m);
+        }
     }
     let base_day = prev.last().cloned().unwrap_or_default();
     for (c, m) in by_code {

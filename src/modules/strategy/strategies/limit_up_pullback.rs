@@ -348,7 +348,11 @@ pub async fn run(
                     code,
                     name.clone(),
                     &dyn_mode,
-                    kt.get("close").cloned().unwrap_or(Value::Null),
+                    kt.get("raw_close")
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                        .or_else(|| kt.get("close").cloned())
+                        .unwrap_or(Value::Null),
                     sc,
                     &flags,
                     confirm_s,
@@ -372,7 +376,11 @@ pub async fn run(
                 code,
                 name,
                 mode,
-                kt.get("close").cloned().unwrap_or(Value::Null),
+                kt.get("raw_close")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .or_else(|| kt.get("close").cloned())
+                    .unwrap_or(Value::Null),
                 score_val,
                 &flags,
                 confirm,

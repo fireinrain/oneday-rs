@@ -230,6 +230,9 @@ pub async fn run(
             let Some(close) = close_opt else {
                 continue;
             };
+            let raw_close = row_f64(kt, "raw_close")
+                .filter(|v| *v != 0.0)
+                .unwrap_or(close);
             let prev_close = row_f64(&kl[di - 1], "close").unwrap_or(0.0);
             let mut pct = row_f64(row, "pct");
             if pct.is_none() && prev_close != 0.0 {
@@ -267,7 +270,7 @@ pub async fn run(
             };
             let above_vwap = match vwap {
                 None => true,
-                Some(v) => close >= v,
+                Some(v) => raw_close >= v,
             };
 
             let hi = row_f64(kt, "high");
@@ -352,7 +355,7 @@ pub async fn run(
                 mode = "破均价线·回避".to_string();
                 confirm = format!(
                     "收盘 {} 低于当日成交均价 {:.3}，尾盘买盘不占优、资金撤离",
-                    py_float_str(close),
+                    py_float_str(raw_close),
                     vwap.unwrap_or(0.0)
                 );
                 score_val = 40.0;
@@ -496,7 +499,7 @@ pub async fn run(
             m.insert("name".into(), name);
             m.insert("strategy".into(), Value::from(STRATEGY));
             m.insert("mode".into(), Value::from(mode));
-            m.insert("price".into(), Value::from(close));
+            m.insert("price".into(), Value::from(raw_close));
             m.insert("score".into(), Value::from(score_val));
             m.insert("meta_json".into(), Value::from(meta_json));
             signals.push(m);

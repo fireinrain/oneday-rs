@@ -300,7 +300,14 @@ fn score_one(
     m.insert("strategy".into(), Value::from(STRATEGY));
     m.insert("mode".into(), Value::from(mode));
     m.insert("score".into(), Value::from(score));
-    m.insert("price".into(), Value::from(cur_close));
+    m.insert(
+        "price".into(),
+        Value::from(
+            row_f64(cur, "raw_close")
+                .filter(|v| *v != 0.0)
+                .unwrap_or(cur_close),
+        ),
+    );
     m.insert("tradeable".into(), Value::from(tradeable));
     m.insert("meta_json".into(), Value::from(meta_json));
     Some(m)

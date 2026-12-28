@@ -532,6 +532,22 @@ pub async fn run_daily(state: &AppState, force: bool) -> AppResult<Value> {
             codes.insert(c.to_string());
         }
     }
+    for r in crate::db::fetch_all(
+        &state.db,
+        "SELECT code FROM track_pool WHERE status IN ('watching','pulling_back','ready','entered')",
+        &[],
+    )
+    .await
+    .unwrap_or_default()
+    {
+        if let Some(c) = r
+            .get("code")
+            .and_then(|v| v.as_str())
+            .filter(|c| !c.is_empty())
+        {
+            codes.insert(c.to_string());
+        }
+    }
     let portfolios = crate::modules::portfolio::store::list_portfolios(state, 0, 0)
         .await
         .unwrap_or_default();
@@ -760,6 +776,7 @@ async fn refresh_klines(
 
 /// 组合持仓现价刷新 + 净值快照，返回刷新的组合数。
 async fn refresh_portfolios(state: &AppState, today: &str) -> AppResult<usize> {
+    use crate::modules::portfolio::service as pservice;
     use crate::modules::portfolio::store as pstore;
     let mut refreshed = 0;
     for pf in pstore::list_portfolios(state, 0, 0).await? {
@@ -771,6 +788,16 @@ async fn refresh_portfolios(state: &AppState, today: &str) -> AppResult<usize> {
         if positions.is_empty() {
             continue;
         }
+        let codes: Vec<String> = positions
+            .iter()
+            .map(|p| {
+                p.get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        let sm = pservice::series_of(state, &codes).await;
         for pos in positions.iter_mut() {
             let code = pos
                 .get("code")
@@ -783,17 +810,18 @@ async fn refresh_portfolios(state: &AppState, today: &str) -> AppResult<usize> {
             let Some(last) = rows.last() else { continue };
             let close = last.get("close").and_then(Value::as_f64).unwrap_or(0.0);
             let date = last.get("date").and_then(Value::as_str).unwrap_or("");
-            if Some(close) != pos.get("last_price").and_then(Value::as_f64) {
-                pstore::set_position_price(state, pid, &code, Some(close), Some(date)).await?;
-                pos.insert("last_price".into(), Value::from(close));
-                pos.insert("last_date".into(), Value::from(date));
+            let same_price = Some(close) == pos.get("last_price").and_then(Value::as_f64);
+            let same_date = Some(date) == pos.get("last_date").and_then(Value::as_str);
+            if !same_price || !same_date {
+                pservice::update_position_price(state, pid, pos, close, date, sm.get(&code))
+                    .await?;
             }
         }
         let cash = pf.get("cash").and_then(Value::as_f64).unwrap_or(0.0);
         let pos_value: f64 = positions
             .iter()
             .map(|p| {
-                p.get("shares").and_then(Value::as_i64).unwrap_or(0) as f64
+                pservice::effective_shares(p)
                     * p.get("last_price")
                         .and_then(Value::as_f64)
                         .or_else(|| p.get("avg_cost").and_then(Value::as_f64))

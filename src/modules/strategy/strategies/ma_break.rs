@@ -279,10 +279,13 @@ pub async fn run(
                 );
                 m.insert("strategy".into(), Value::from(STRATEGY));
                 m.insert("mode".into(), Value::from(brk.mode));
-                m.insert(
-                    "price".into(),
-                    d_row.get("close").cloned().unwrap_or(Value::Null),
-                );
+                let price_v = d_row
+                    .get("raw_close")
+                    .filter(|v| !v.is_null() && v.as_f64().map(|x| x != 0.0).unwrap_or(true))
+                    .cloned()
+                    .or_else(|| d_row.get("close").cloned())
+                    .unwrap_or(Value::Null);
+                m.insert("price".into(), price_v);
                 m.insert("score".into(), Value::from(brk.score));
                 m.insert("tradeable".into(), Value::from(brk.tradeable));
                 m.insert("meta_json".into(), Value::from(meta_json));

@@ -58,6 +58,7 @@ async fn kline_dates_before(
 #[derive(Debug, Clone)]
 struct KLineDay {
     close: f64,
+    raw_close: f64,
     volume: f64,
     amount: f64,
     turnover: f64,
@@ -95,11 +96,38 @@ async fn day_kline(
             c.to_string(),
             KLineDay {
                 close: num("close"),
+                raw_close: num("close"),
                 volume: num("volume"),
                 amount: num("amount"),
                 turnover: num("turnover"),
             },
         ));
+    }
+    let all_codes: Vec<String> = {
+        let mut set = HashSet::new();
+        for rows in out.values() {
+            for (c, _) in rows {
+                set.insert(c.clone());
+            }
+        }
+        set.into_iter().collect()
+    };
+    if !all_codes.is_empty() {
+        let sm = crate::store::load_factor_series(pool, &all_codes)
+            .await
+            .unwrap_or_default();
+        for (d, rows) in out.iter_mut() {
+            for (c, k) in rows.iter_mut() {
+                if let Some(series) = sm.get(c) {
+                    if !series.is_empty() {
+                        let f = series.at(d);
+                        let anchor = series.latest();
+                        k.close = crate::adjust::adjust_price(Some(k.raw_close), f, "qfq", anchor)
+                            .unwrap_or(k.close);
+                    }
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -132,23 +160,19 @@ async fn tech_metrics(
     let Some(st) = dates.last().cloned() else {
         return Ok(out);
     };
-    let cph = vec!["?"; codes.len()].join(",");
-    let mut binds: Vec<DbVal> = codes.iter().map(DbVal::text).collect();
-    binds.push(DbVal::text(st));
-    binds.push(DbVal::text(end));
-    let rows = db::fetch_all(
+    let rows_map = crate::store::get_kline_series_many_adjust(
         pool,
-        &format!(
-            "SELECT code, date, close, high FROM daily_kline \
-             WHERE code IN ({cph}) AND date BETWEEN ? AND ? ORDER BY date"
-        ),
-        &binds,
+        codes,
+        &st,
+        end,
+        &["code", "date", "close", "high"],
+        "qfq",
     )
     .await?;
     let mut by_code: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
-    for r in rows {
-        if let Some(c) = r.get("code").and_then(Value::as_str) {
-            by_code.entry(c.to_string()).or_default().push((
+    for (c, list) in rows_map {
+        for r in list {
+            by_code.entry(c.clone()).or_default().push((
                 r.get("close").and_then(Value::as_f64).unwrap_or(0.0),
                 r.get("high").and_then(Value::as_f64).unwrap_or(0.0),
             ));
@@ -282,7 +306,9 @@ pub async fn predictions(state: &AppState, date: &str) -> AppResult<Value> {
             "code": c,
             "name": sm(meta, "name"),
             "pct": py_round(pct, 2),
-            "close": kv.close,
+            "close": kv.raw_close,
+            "raw_close": kv.raw_close,
+            "close_qfq": py_round(kv.close, 3),
             "vol_ratio": py_round(vr, 2),
             "turnover": meta.get("turnover").cloned().unwrap_or(Value::Null),
             "amount": meta.get("amount").cloned().unwrap_or(Value::Null),
@@ -313,7 +339,9 @@ pub async fn predictions(state: &AppState, date: &str) -> AppResult<Value> {
             cands.push(json!({
                 "code": c,
                 "pct": py_round(pct, 2),
-                "close": v.close,
+                "close": v.raw_close,
+                "raw_close": v.raw_close,
+                "close_qfq": py_round(v.close, 3),
                 "vol_ratio": py_round(vr, 2),
                 "turnover": v.turnover,
                 "amount": v.amount,
@@ -509,24 +537,32 @@ pub async fn settle(state: &AppState, date: &str, cands: &[Value]) -> AppResult<
     let mut kd: HashMap<String, (f64, f64, f64, f64)> = HashMap::new();
     if !codes.is_empty() {
         let ph = vec!["?"; codes.len()].join(",");
-        let mut binds: Vec<DbVal> = vec![DbVal::text(date)];
-        binds.extend(codes.iter().map(DbVal::text));
+        let _ = ph;
+        let sm = crate::store::load_factor_series(&state.db, &codes)
+            .await
+            .unwrap_or_default();
         let rows = db::fetch_all(
             &state.db,
-            &format!("SELECT code, open, high, low, close FROM daily_kline WHERE date=? AND code IN ({ph})"),
-            &binds,
+            &format!("SELECT code, open, high, low, close FROM daily_kline WHERE date=? AND code IN ({})", vec!["?"; codes.len()].join(",")),
+            &{
+                let mut b: Vec<DbVal> = vec![DbVal::text(date)];
+                b.extend(codes.iter().map(DbVal::text));
+                b
+            },
         )
         .await?;
         for r in rows {
             if let Some(c) = r.get("code").and_then(Value::as_str) {
+                let series = sm.get(c).cloned().unwrap_or_default();
+                let f = series.at(date);
+                let anchor = series.latest();
+                let adj = |k: &str| {
+                    crate::adjust::adjust_price(r.get(k).and_then(Value::as_f64), f, "qfq", anchor)
+                        .unwrap_or(0.0)
+                };
                 kd.insert(
                     c.to_string(),
-                    (
-                        r.get("open").and_then(Value::as_f64).unwrap_or(0.0),
-                        r.get("high").and_then(Value::as_f64).unwrap_or(0.0),
-                        r.get("low").and_then(Value::as_f64).unwrap_or(0.0),
-                        r.get("close").and_then(Value::as_f64).unwrap_or(0.0),
-                    ),
+                    (adj("open"), adj("high"), adj("low"), adj("close")),
                 );
             }
         }
