@@ -619,7 +619,7 @@ async fn fetch_kline_tx_rows_url(
         .await?
         .json()
         .await?;
-    let node = v.get("data").and_then(|d| d.get(&key));
+    let node = v.get("data").and_then(|d| d.get(key));
     let arr = node
         .and_then(|n| n.get("day"))
         .and_then(Value::as_array)
