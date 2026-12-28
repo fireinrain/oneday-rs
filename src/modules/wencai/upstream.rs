@@ -244,7 +244,7 @@ fn encode_fields(fields: &[u32; 18]) -> String {
     let mut c: u32 = cs as u32;
     for b in &raw {
         outp.push((*b) ^ ((c & 255) as u8));
-        c = (!(131u32.wrapping_mul(c))) & 0xffff_ffff;
+        c = !(131u32.wrapping_mul(c));
     }
     base64_custom(&outp)
 }
@@ -281,24 +281,6 @@ fn make_token(server_time: i64) -> String {
         3,
     ];
     encode_fields(&fields)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hexin_encode_matches_python_vector() {
-        let ua_hash = djb_hash(UA);
-        assert_eq!(ua_hash, 97803781);
-        let fields: [u32; 18] = [
-            305419896, 1700000000, 1700000001, ua_hash, 1, 10, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3,
-        ];
-        assert_eq!(
-            encode_fields(&fields),
-            "A4qYVQqT25bBb1c6tTLjmcYy23spew7VAP-CeRTDNl1oxyqB_Ate5dCP0onn"
-        );
-    }
 }
 
 fn find_components(v: &Value, out: &mut Vec<Value>) {
@@ -766,4 +748,22 @@ fn text_of(v: Option<&Value>) -> String {
 
 pub fn json_body<T: serde::Serialize>(v: &T) -> Value {
     json!(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hexin_encode_matches_python_vector() {
+        let ua_hash = djb_hash(UA);
+        assert_eq!(ua_hash, 97803781);
+        let fields: [u32; 18] = [
+            305419896, 1700000000, 1700000001, ua_hash, 1, 10, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3,
+        ];
+        assert_eq!(
+            encode_fields(&fields),
+            "A4qYVQqT25bBb1c6tTLjmcYy23spew7VAP-CeRTDNl1oxyqB_Ate5dCP0onn"
+        );
+    }
 }
