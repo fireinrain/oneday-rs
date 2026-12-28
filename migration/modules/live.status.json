@@ -26,12 +26,12 @@
   },
   "GET /api/live/ths/changes": {
     "status": "VERIFIED",
-    "test": "冒烟 503 同花顺数据源不可用；oracle HTTP 对拍 0 差异",
-    "note": "无 thsdk（Q-002），按源不可用分支降级"
+    "test": "thsdsource::tests::fuyao_klines_popularity_and_changes_mapping；live::tests::ths_routes_use_fuyao_and_degrade_when_key_missing（Fuyao mock、北交所过滤、非法 limit、无 Key 503）",
+    "note": "使用 hithink-finance-rs 访问同花顺 Fuyao 公开 REST（HITHINK_FINANCE_API_KEY）；真实 Key 在线验收待 Q-002"
   },
   "GET /api/live/ths/popularity": {
     "status": "VERIFIED",
-    "test": "冒烟 503 同花顺数据源不可用；oracle HTTP 对拍 0 差异",
-    "note": "同上"
+    "test": "thsdsource::tests::fuyao_klines_popularity_and_changes_mapping；live::tests::ths_routes_use_fuyao_and_degrade_when_key_missing（Fuyao mock、北交所过滤、非法 limit、无 Key 503）",
+    "note": "使用 hithink-finance-rs 访问同花顺 Fuyao 公开 REST（HITHINK_FINANCE_API_KEY）；真实 Key 在线验收待 Q-002"
   }
 }

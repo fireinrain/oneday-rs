@@ -657,12 +657,7 @@ pub async fn fetch_kline_tx_rows(
     if crate::codes::is_bj_code(code) {
         return Ok(vec![]);
     }
-    let prefix = if code.starts_with('6') || code.starts_with('5') || code.starts_with('9') {
-        "sh"
-    } else {
-        "sz"
-    };
-    let key = format!("{prefix}{code}");
+    let key = tx_market_key(code);
     let tx_url = std::env::var("TENCENT_KLINE_URL")
         .ok()
         .filter(|v| !v.is_empty())
@@ -725,20 +720,102 @@ async fn fetch_kline_tx_rows_url(
     Ok(rows)
 }
 
+fn tx_market_key(code: &str) -> String {
+    let prefix = if code.starts_with('6') || code.starts_with('5') || code.starts_with('9') {
+        "sh"
+    } else {
+        "sz"
+    };
+    format!("{prefix}{code}")
+}
+
 pub async fn ensure_kline_tx(
     http: &reqwest::Client,
     pool: &AnyPool,
+    ths: Option<&hithink_finance_rs::AsyncClient>,
     code: &str,
     start: chrono::NaiveDate,
     end: chrono::NaiveDate,
 ) -> AppResult<usize> {
+    ensure_kline_impl(http, pool, ths, code, start, end, None).await
+}
+
+#[cfg(test)]
+pub(crate) async fn ensure_kline_with_tx_url(
+    http: &reqwest::Client,
+    pool: &AnyPool,
+    ths: Option<&hithink_finance_rs::AsyncClient>,
+    code: &str,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+    tx_url: &str,
+) -> AppResult<usize> {
+    ensure_kline_impl(http, pool, ths, code, start, end, Some(tx_url)).await
+}
+
+async fn ensure_kline_impl(
+    http: &reqwest::Client,
+    pool: &AnyPool,
+    ths: Option<&hithink_finance_rs::AsyncClient>,
+    code: &str,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+    tx_url_override: Option<&str>,
+) -> AppResult<usize> {
     if crate::codes::is_bj_code(code) {
         return Ok(0);
     }
-    let rows = fetch_kline_tx_rows(http, code, start, end).await?;
+    let tx_result = match tx_url_override {
+        Some(url) => {
+            fetch_kline_tx_rows_url(http, url, &tx_market_key(code), code, start, end).await
+        }
+        None => fetch_kline_tx_rows(http, code, start, end).await,
+    };
+    let mut tx_err = None;
+    let mut rows = match tx_result {
+        Ok(r) => r,
+        Err(e) => {
+            tx_err = Some(e);
+            Vec::new()
+        }
+    };
+    let mut used_hithink = false;
+    if rows.is_empty() {
+        if let Some(client) = ths {
+            match crate::thsdsource::fetch_klines(client, code, start, end).await {
+                Ok(got) if !got.is_empty() => {
+                    rows = got;
+                    used_hithink = true;
+                    tracing::info!(
+                        "kline 切换同花顺 Fuyao {code} {}~{}：{} 行",
+                        start.format("%Y%m%d"),
+                        end.format("%Y%m%d"),
+                        rows.len()
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let msg: String = e.chars().take(160).collect();
+                    tracing::warn!(
+                        "kline 同花顺 Fuyao 兜底失败 {code} {}~{}：{msg}",
+                        start.format("%Y%m%d"),
+                        end.format("%Y%m%d")
+                    );
+                }
+            }
+        }
+    }
+    if rows.is_empty() {
+        if let Some(e) = tx_err {
+            return Err(e);
+        }
+    }
     let n = rows.len();
     if n > 0 {
         save_daily_kline(pool, &rows).await?;
+        if used_hithink {
+            tracing::info!("kline Fuyao 命中 {code} {}~{}：{n} 行", start, end);
+        }
     }
     let today = crate::time::now_cn().format("%Y%m%d").to_string();
     let force = load_factor_series(pool, &[code.to_string()])

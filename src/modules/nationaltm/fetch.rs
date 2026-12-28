@@ -176,11 +176,17 @@ pub async fn fetch_shareholders_em(state: &AppState, code: &str) -> Vec<RowMap> 
                     .timeout(Duration::from_secs(state.config.fetch_timeout.max(1)))
                     .send()
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::error::format_reqwest_error(&e))?;
                 if r.status().as_u16() != 200 {
-                    return Err(format!("HTTP {}", r.status().as_u16()));
+                    return Err(crate::error::requests_http_error(
+                        r.status(),
+                        r.url().as_str(),
+                    ));
                 }
-                let data: Value = r.json().await.map_err(|e| e.to_string())?;
+                let data: Value = r
+                    .json()
+                    .await
+                    .map_err(|e| crate::error::format_reqwest_error(&e))?;
                 let rows = data
                     .get("result")
                     .and_then(|x| x.get("data"))

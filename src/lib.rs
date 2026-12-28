@@ -18,5 +18,6 @@ pub mod security;
 pub mod state;
 pub mod store;
 pub mod tasks;
+pub mod thsdsource;
 pub mod time;
 pub mod web;

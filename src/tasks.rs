@@ -228,11 +228,11 @@ impl TaskManager {
         {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if !st.accepting {
-                return Err(AppError::Http(503, "服务正在关闭，无法提交任务".into()));
+                return Err(AppError::service_unavailable("服务正在关闭，无法提交任务"));
             }
             Self::prune(&mut st, now);
             if st.queue.len() >= st.queue_size {
-                return Err(AppError::Http(429, "任务队列已满，请稍后重试".into()));
+                return Err(AppError::too_many_requests("任务队列已满，请稍后重试"));
             }
             st.tasks.insert(
                 tid.clone(),

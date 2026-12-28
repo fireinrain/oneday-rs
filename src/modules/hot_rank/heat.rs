@@ -136,7 +136,7 @@ async fn forward_heat(
     if method == axum::http::Method::POST
         && body.as_ref().map(|b| b.len()).unwrap_or(0) > HEAT_MAX_REQ
     {
-        return Err(AppError::Http(413, "请求体过大".into()));
+        return Err(AppError::payload_too_large("请求体过大"));
     }
     let url = format!(
         "{}{}{}",
@@ -268,7 +268,7 @@ async fn heat_proxy(Path(subpath): Path<String>, req: Request) -> Result<Respons
 async fn heat_proxy_post(Path(subpath): Path<String>, req: Request) -> Result<Response, AppError> {
     let target = check_heat_proxy_path(&subpath)?;
     if target != "/companys/api-proxy.php" {
-        return Err(AppError::Http(405, "Method Not Allowed".into()));
+        return Err(AppError::method_not_allowed("Method Not Allowed"));
     }
     let query = req.uri().query().unwrap_or("").to_string();
     let ct = req
@@ -278,9 +278,9 @@ async fn heat_proxy_post(Path(subpath): Path<String>, req: Request) -> Result<Re
         .map(str::to_string);
     let raw = axum::body::to_bytes(req.into_body(), HEAT_MAX_REQ + 1)
         .await
-        .map_err(|_| AppError::Http(413, "请求体过大".into()))?;
+        .map_err(|_| AppError::payload_too_large("请求体过大"))?;
     if raw.len() > HEAT_MAX_REQ {
-        return Err(AppError::Http(413, "请求体过大".into()));
+        return Err(AppError::payload_too_large("请求体过大"));
     }
     forward_heat(
         target,

@@ -123,7 +123,7 @@ async fn telegraph(
         let mut data =
             market_live::fetch_telegraph(&state, &q.category, q.before.as_deref(), pages)
                 .await
-                .map_err(|e| AppError::bad_gateway(format!("财联社电报获取失败: {e}")))?;
+                .map_err(|e| AppError::upstream("财联社电报获取失败", e))?;
         data["n"] = json!(market_status());
         Ok(data)
     })
@@ -148,7 +148,7 @@ async fn changes(
     cached_ok(&state, "api:live", "changes", kwargs, 15, || async {
         let mut data = market_live::fetch_changes(&state, &q.change_type, filter_st, limit)
             .await
-            .map_err(|e| AppError::bad_gateway(format!("东财盘口异动获取失败: {e}")))?;
+            .map_err(|e| AppError::upstream("东财盘口异动获取失败", e))?;
         data["n"] = json!(market_status());
         Ok(data)
     })
@@ -167,7 +167,7 @@ async fn yesterday_zt(
     cached_ok(&state, "api:live", "yesterday_zt", kwargs, 60, || async {
         let mut data = market_live::fetch_yesterday_zt(&state, date.as_deref())
             .await
-            .map_err(|e| AppError::bad_gateway(format!("东财昨日涨停表现获取失败: {e}")))?;
+            .map_err(|e| AppError::upstream("东财昨日涨停表现获取失败", e))?;
         data["n"] = json!(market_status());
         Ok(data)
     })
@@ -215,22 +215,69 @@ async fn yesterday_zt_detail(
     .await
 }
 
-/// 同花顺盘口异动：Rust 侧无 thsdk（见 NEEDS_CONFIRMATION Q-002），按源「thsdk 不可用」路径返回 503。
+/// 同花顺盘口异动/异动解读：通过 Fuyao 公开 API（未配置 HITHINK_FINANCE_API_KEY 时 503）。
 async fn ths_changes(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     ApiQuery(q): ApiQuery<LimitQuery>,
 ) -> AppResult<Json<Value>> {
-    parse_int(&q.limit, "limit", 1, 200)?;
-    Err(AppError::Http(503, "同花顺数据源不可用".into()))
+    let limit = parse_int(&q.limit, "limit", 1, 200)?;
+    cached_ok(
+        &state,
+        "api:live",
+        "ths_changes",
+        json!({"limit": limit}),
+        60,
+        || async {
+            let client = state
+                .ths
+                .as_ref()
+                .ok_or_else(|| AppError::source_unavailable("同花顺"))?;
+            let mut data = crate::thsdsource::market_change_events(client, limit)
+                .await
+                .map_err(|e| {
+                    AppError::upstream(
+                        "同花顺异动获取失败",
+                        e.chars().take(200).collect::<String>(),
+                    )
+                })?
+                .ok_or_else(|| AppError::source_unavailable("同花顺"))?;
+            data["n"] = json!(market_status());
+            Ok(data)
+        },
+    )
+    .await
 }
 
-/// 同花顺人气榜：同上，无 thsdk 时返回 503。
+/// 同花顺个股人气榜：通过 Fuyao 公开 API（未配置 Key 时 503）。
 async fn ths_popularity(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     ApiQuery(q): ApiQuery<Limit100Query>,
 ) -> AppResult<Json<Value>> {
-    parse_int(&q.limit, "limit", 1, 200)?;
-    Err(AppError::Http(503, "同花顺数据源不可用".into()))
+    let limit = parse_int(&q.limit, "limit", 1, 200)?;
+    cached_ok(
+        &state,
+        "api:live",
+        "ths_popularity",
+        json!({"limit": limit}),
+        300,
+        || async {
+            let client = state
+                .ths
+                .as_ref()
+                .ok_or_else(|| AppError::source_unavailable("同花顺"))?;
+            let data = crate::thsdsource::popularity_rank(client, limit)
+                .await
+                .map_err(|e| {
+                    AppError::upstream(
+                        "同花顺人气榜获取失败",
+                        e.chars().take(200).collect::<String>(),
+                    )
+                })?
+                .ok_or_else(|| AppError::source_unavailable("同花顺"))?;
+            Ok(data)
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -250,5 +297,108 @@ mod tests {
         assert!(check_date("20261224").is_ok());
         assert!(check_date("2026-12-24").is_err());
         assert!(check_date("2026122").is_err());
+    }
+
+    #[tokio::test]
+    async fn ths_routes_use_fuyao_and_degrade_when_key_missing() {
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        async fn hot() -> Json<Value> {
+            Json(json!({
+                "code": 0, "message": "success",
+                "data": {"timestamp": 1748102400000i64, "item": [
+                    {"thscode":"600000.SH","ticker":"600000","name":"浦发银行",
+                     "rank":1,"rank_change":2}
+                ]}
+            }))
+        }
+        async fn anomaly() -> Json<Value> {
+            Json(json!({
+                "code": 0, "message": "success",
+                "data": {"timestamp": 1751260800000i64, "item": [
+                    {"stock_name":"贵州茅台","analysis_content":"白酒异动",
+                     "keyword_list":["白酒"],"thscode":"600519.SH","tag_name":"大涨"}
+                ]}
+            }))
+        }
+        let app = Router::new()
+            .route("/api/a-share/special-data/hot-stock-list", get(hot))
+            .route(
+                "/api/a-share/special-data/anomaly-analysis-list",
+                get(anomaly),
+            )
+            .with_state(Arc::new(()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "oneday-live-ths-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg =
+            crate::config::Config::for_test(&dir, format!("sqlite://{}/stock.db", dir.display()));
+        cfg.hithink_api_key = "test-key".into();
+        cfg.hithink_base_url = format!("http://{addr}");
+        let state = AppState::new(cfg).await.unwrap();
+        let pop = ths_popularity(
+            State(state.clone()),
+            ApiQuery(Limit100Query { limit: "10".into() }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(pop["code"], 0);
+        assert_eq!(pop["data"]["source"], "ths");
+        assert_eq!(pop["data"]["items"][0]["code"], "600000");
+
+        let ch = ths_changes(
+            State(state.clone()),
+            ApiQuery(LimitQuery { limit: "50".into() }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(ch["code"], 0);
+        assert_eq!(ch["data"]["source"], "ths");
+        assert_eq!(ch["data"]["items"][0]["codes"][0]["code"], "600519");
+        assert!(ch["data"]["n"].is_string());
+
+        let bad = ths_popularity(
+            State(state.clone()),
+            ApiQuery(Limit100Query { limit: "0".into() }),
+        )
+        .await
+        .unwrap_err();
+        assert!(bad.message().contains("limit"));
+
+        let dir2 = std::env::temp_dir().join(format!(
+            "oneday-live-ths-nokey-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir2);
+        std::fs::create_dir_all(&dir2).unwrap();
+        let cfg2 =
+            crate::config::Config::for_test(&dir2, format!("sqlite://{}/stock.db", dir2.display()));
+        let no_key = AppState::new(cfg2).await.unwrap();
+        let err = ths_changes(State(no_key), ApiQuery(LimitQuery { limit: "50".into() }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "同花顺数据源不可用");
+        server.abort();
     }
 }

@@ -66,13 +66,18 @@ login_ip_max_fails = 20
 login_window_sec = 900
 
 [ths]
-# 同花顺 thsdk：会话目录（容器内由 THS_SESSION_DIR 覆盖为 /app/data/thsdk）
-# 留空则使用 SDK 捆绑的临时账号
+# 同花顺开放数据 Fuyao（Hithink Financial API，hithink-finance-rs crate）
+# API Key 在官方控制台申请：https://fuyao.aicubes.cn/admin/
+# 可用环境变量 HITHINK_FINANCE_API_KEY（兼容 FUYAO_API_KEY）/ HITHINK_FINANCE_BASE_URL 覆盖。
+# api_key 属敏感凭证，请勿提交到版本库。
+api_key = ""
+base_url = "https://fuyao.aicubes.cn"
+# 历史回填时限制代码数量（测试用，留空=不限制）
+limit_codes = ""
+# 旧版闭源 thsdk 配置（Python 源兼容保留，Rust 不使用）
 session_dir = ""
 username = ""
 password = ""
-# 历史回填时限制代码数量（测试用，留空=不限制）
-limit_codes = ""
 
 [hot_rank]
 # 快照只保留最近 N 天，更早的由每日任务 prune 掉（不可逆，先 dry_run 验证）。

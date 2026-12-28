@@ -658,7 +658,7 @@ async fn predict_route(
     let date = resolve_date(&state, &q.date).await?;
     let data = predictions(&state, &date)
         .await
-        .map_err(|e| AppError::Http(500, format!("预测失败: {}", e.message())))?;
+        .map_err(|e| AppError::internal(format!("预测失败: {}", e.message())))?;
     Ok(success(data))
 }
 
@@ -669,7 +669,7 @@ async fn settle_route(
     let date = resolve_date(&state, &q.date).await?;
     let p = predictions(&state, &date)
         .await
-        .map_err(|e| AppError::Http(500, format!("结算失败: {}", e.message())))?;
+        .map_err(|e| AppError::internal(format!("结算失败: {}", e.message())))?;
     let cands: Vec<Value> = p
         .get("all")
         .or_else(|| p.get("candidates"))
@@ -687,7 +687,7 @@ async fn settle_route(
         .collect();
     let data = settle(&state, &date, &cands)
         .await
-        .map_err(|e| AppError::Http(500, format!("结算失败: {}", e.message())))?;
+        .map_err(|e| AppError::internal(format!("结算失败: {}", e.message())))?;
     Ok(success(data))
 }
 

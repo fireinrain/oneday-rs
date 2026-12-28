@@ -64,10 +64,9 @@ async fn login(
     let ip = client_ip(&headers, peer);
     let wait = state.login_guard.retry_after(&ip, &account);
     if wait > 0 {
-        return Err(AppError::Http(
-            429,
-            format!("登录尝试过多，请 {wait} 秒后再试"),
-        ));
+        return Err(AppError::too_many_requests(format!(
+            "登录尝试过多，请 {wait} 秒后再试"
+        )));
     }
     if account.is_empty() || req.password.is_empty() {
         state.login_guard.fail(&ip, &account);

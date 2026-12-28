@@ -73,9 +73,14 @@ async fn load(state: &AppState) -> Result<Value, String> {
         .timeout(std::time::Duration::from_secs(state.config.fetch_timeout))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    let r = r.error_for_status().map_err(|e| e.to_string())?;
-    let html = r.text().await.map_err(|e| e.to_string())?;
+        .map_err(|e| crate::error::format_reqwest_error(&e))?;
+    let r = r
+        .error_for_status()
+        .map_err(|e| crate::error::format_reqwest_error(&e))?;
+    let html = r
+        .text()
+        .await
+        .map_err(|e| crate::error::format_reqwest_error(&e))?;
     let rows = parse_sent_idx(&html)?;
     let as_of = rows
         .last()

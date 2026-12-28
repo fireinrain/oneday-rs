@@ -45,10 +45,10 @@
 `/api/hot-rank/snapshots`、`/history`、`/trend?days=7`、`/evolution?hours=24`、`/live`、`/intraday`（缺 code 400）、
 `/api/indices/minute`、`/api/indices/kline?code=000001&days=30`、`/api/sentiment/index` 全字段 **0 差异**。
 - 全仓舍入统一为 `common::py_round`（Python 银行家舍入）。
-- `/api/indices/kline` 上游失败（502）时 Rust 已补上与源一致的业务前缀「指数日K暂不可用：」；
-  底层 reqwest 错误文本与 requests 不同（Q-014）。
+- `/api/indices/kline` 上游失败（502）时 Rust 保持与源一致的业务前缀「指数日K暂不可用：」；
+  底层 reqwest 错误文本已按 Q-014 统一（`error::format_reqwest_error` / `requests_http_error`，设计见 `migration/ERROR_CODES.md`）。
 - 非法 `days=5` 状态码同为 422，校验文案不同（Q-004）。
 
 ## 差异 / 待确认
 - 源中 `ensure_fitted_snapshots`/`fill_fitted_if_empty` 是未被调用的兜底工具，未迁移。
-- 外部行情源的瞬时数据（实时/分时）在两次请求间可能变化；上游错误文案属 Q-014。
+- 外部行情源的瞬时数据（实时/分时）在两次请求间可能变化；上游错误文案已按 Q-014 统一。

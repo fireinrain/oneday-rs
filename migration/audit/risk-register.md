@@ -4,7 +4,7 @@
 
 | ID | 风险 / 问题 | 影响范围 | 当前处置（迁移期间） | 需要谁确认 |
 |---|---|---|---|---|
-| R-001 | 同花顺 `thsdk` 为闭源原生 SDK（glibc），Rust 无等价库 | 历史涨停池回补、部分日K/行情、可转债/热榜数据源 | 用 reqwest 复刻 direct HTTP 公开接口；不可得时按原降级逻辑走其它源，并在契约测试标注数据源差异 | 项目负责人 |
+| R-001 | 同花顺 `thsdk` 为闭源原生 SDK（glibc），Rust 无等价库 | 历史涨停池回补、部分日K/行情、人气榜/异动 | 已改用 `hithink-finance-rs` 访问公开 Fuyao REST（API Key 鉴权）；缺 Key 走原 unavailable/503 降级；真实 Key 在线验收、行业映射缺失与异动字段适配差异记录 NEEDS_CONFIRMATION Q-002 | 项目负责人 / 运维 |
 | R-002 | `lunar-python` 农历/节气/干支算法 | 玄学日历/预测/回测、策略 `xuanxue_wuxing` | 用纯 Rust 算法实现，以 Python 库输出为 oracle 做多日期 golden tests；无法复现处记录 | 项目负责人 |
 | R-003 | 原 DB 层支持 MySQL/PostgreSQL 方言，Rust 当前仅启用 SQLite | `STOCK_DATABASE_URL` 非 SQLite 的部署 | 默认 SQLite 与生产一致；启动时遇到非 sqlite URL 明确报错；是否需多方言待确认 | 项目负责人 |
 | R-004 | 原 compose 未启动 Redis；Rust 缓存按原协议接入 Redis 并降级 | 缓存加速与多实例共享 | 无 Redis 时与 Python 一样降级直查；部署时可选启用 Redis | 运维 |

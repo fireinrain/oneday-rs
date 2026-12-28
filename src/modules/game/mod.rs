@@ -195,9 +195,16 @@ async fn pick_daily(state: &AppState) -> AppResult<(String, String, Vec<RowMap>)
     for u in univ {
         let code = s(&u, "code");
         let name = s(&u, "name");
-        if crate::store::ensure_kline_tx(&state.http, &state.db, &code, start, end)
-            .await
-            .is_err()
+        if crate::store::ensure_kline_tx(
+            &state.http,
+            &state.db,
+            state.ths.as_ref(),
+            &code,
+            start,
+            end,
+        )
+        .await
+        .is_err()
         {
             continue;
         }

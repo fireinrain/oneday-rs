@@ -161,7 +161,16 @@ pub async fn ensure_signal_klines(
         if !existing.is_empty() && kline_covers(&existing, &need_set, &need_cover, want) {
             continue;
         }
-        match store::ensure_kline_tx(&state.http, &state.db, &code, start, end_d).await {
+        match store::ensure_kline_tx(
+            &state.http,
+            &state.db,
+            state.ths.as_ref(),
+            &code,
+            start,
+            end_d,
+        )
+        .await
+        {
             Ok(n) => {
                 tracing::info!("kline {code}: 补拉 {n} 行（应有约 {want}）");
             }
@@ -209,7 +218,9 @@ pub async fn ensure_code_klines(
     let results: Vec<()> = futures::stream::iter(todo.into_iter().map(|code| {
         let st = state.clone();
         async move {
-            if let Err(e) = store::ensure_kline_tx(&st.http, &st.db, &code, start, end).await {
+            if let Err(e) =
+                store::ensure_kline_tx(&st.http, &st.db, st.ths.as_ref(), &code, start, end).await
+            {
                 tracing::debug!(
                     "kline fetch fail {code}: {}",
                     e.message().chars().take(120).collect::<String>()

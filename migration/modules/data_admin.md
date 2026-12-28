@@ -25,7 +25,7 @@
   状态（默认便宜档，`coverage=true` 才聚合）、重算汇总、手工补跑日更（任务池）、日更任务轮询、成交额导入（结构化校验 + 幂等 upsert）。
 - 年末截止日落到该年最后一个交易日（trade_calendar）；收盘前 15:30 只回补到前一自然日。
 - 调度循环（每 5s 轮询 meta 开关）尚待接入 `scheduler.rs`。
-- 差异：未实现 Python 的内存护栏（gc/可用内存等待）与 thsdk 兜底（Q-002）。
+- 差异：未实现 Python 的内存护栏（gc/可用内存等待）；thsdk 历史池兜底已改为 Fuyao 公开 REST（`thsdsource::ensure_history`，未配置 Key 返回 `{status:"unavailable",source:"thsdk"}`，见 Q-002）。
 
 ## 数据健康（`health.rs`）
 - 8 张关键表的最新日期与「滞后交易日」（trade_calendar 口径，ref 取最近应有的交易日），>3 个交易日标记 stale。
@@ -39,7 +39,7 @@
 - `fetch_limit_up`：东财 push2ex `getTopicZTPool/getTopicZBPool/getTopicDTPool`（参数/字段下标对齐 akshare），
   价格 /1000、封板时间 zfill(6)、`up_count` 为 `days/ct`、`zttj` 解析；分别落 `limit_up_pool/break_pool/limit_down_pool`（PK date+code）。
 - `ensure_pool_date`：未来日期、非交易日、盘中（当日 15:00 前）、已缓存（顺手补成交额）、
-  60 日外或无数据灰带 → thsdk（Rust 不可用，返回 `{status:"unavailable",source:"thsdk"}`，Q-002）、正常抓取后写 `fetch:pool` meta 并补成交额。
+  60 日外或无数据灰带 → `thsdsource::ensure_history`（Fuyao 三池按交易日分页回补；无 Key 返回 `{status:"unavailable",source:"thsdk"}`，Q-002）、正常抓取后写 `fetch:pool` meta 并补成交额。
 - `catch_up_recent_pools(days)`：从 `trade_calendar` 取最近交易日，只补缺失池（今天除外），失败仅告警。
 - CLS 涨停原因补充（仅当天）未迁移（需要财联社涨停原因接口）。
 

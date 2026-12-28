@@ -45,6 +45,10 @@ pub struct Config {
     pub ths_username: String,
     pub ths_password: String,
     pub ths_limit_codes: String,
+    /// 同花顺开放数据 Fuyao（Hithink Financial API）API Key；空 = 不启用
+    pub hithink_api_key: String,
+    /// Fuyao API base URL（默认官方地址；测试/网关可覆盖）
+    pub hithink_base_url: String,
 
     /// 每日报告 Markdown 目录（默认 `<base>/stock-report`，环境变量 `STOCK_REPORT_DIR` 覆盖）
     pub report_dir: PathBuf,
@@ -196,6 +200,16 @@ impl Config {
         let ths_limit_codes = env_str("THS_LIMIT_CODES")
             .or_else(|| Self::get_str(&raw, "ths", "limit_codes"))
             .unwrap_or_default();
+        let hithink_api_key = env_str("HITHINK_FINANCE_API_KEY")
+            .or_else(|| env_str("FUYAO_API_KEY"))
+            .or_else(|| Self::get_str(&raw, "ths", "api_key"))
+            .or_else(|| Self::get_str(&raw, "ths", "hithink_api_key"))
+            .unwrap_or_default();
+        let hithink_base_url = env_str("HITHINK_FINANCE_BASE_URL")
+            .or_else(|| Self::get_str(&raw, "ths", "base_url"))
+            .or_else(|| Self::get_str(&raw, "ths", "hithink_base_url"))
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| hithink_finance_rs::DEFAULT_BASE_URL.to_string());
 
         let report_dir = env_str("STOCK_REPORT_DIR")
             .map(|p| resolve_path(&base_dir, &p))
@@ -268,6 +282,8 @@ impl Config {
             ths_username,
             ths_password,
             ths_limit_codes,
+            hithink_api_key,
+            hithink_base_url,
             report_dir,
             web_dist,
             bind,
@@ -320,6 +336,8 @@ impl Config {
             ths_username: String::new(),
             ths_password: String::new(),
             ths_limit_codes: String::new(),
+            hithink_api_key: String::new(),
+            hithink_base_url: hithink_finance_rs::DEFAULT_BASE_URL.to_string(),
             report_dir: data_dir.join("stock-report"),
             web_dist: data_dir.join("web"),
             bind: "127.0.0.1:0".into(),

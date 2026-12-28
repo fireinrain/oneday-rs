@@ -344,13 +344,15 @@
   },
   "GET /api/live/ths/changes": {
     "status": "VERIFIED",
-    "test": "冒烟 503 同花顺数据源不可用；oracle HTTP 对拍 0 差异",
-    "note": "无 thsdk（Q-002），按源不可用分支降级"
+    "test": "thsdsource::tests::fuyao_klines_popularity_and_changes_mapping；live::tests::ths_routes_use_fuyao_and_degrade_when_key_missing（Fuyao mock 映射/北交所过滤/非法 limit/无 Key 503）",
+    "note": "Fuyao special_data_anomaly_analysis_list 适配（bulk 头字段映射见 live.md）；未配置 HITHINK_FINANCE_API_KEY 时 503 同花顺数据源不可用；真实 Key 在线验收待 Q-002",
+    "verification": "离线/本地已验证"
   },
   "GET /api/live/ths/popularity": {
     "status": "VERIFIED",
-    "test": "冒烟 503 同花顺数据源不可用；oracle HTTP 对拍 0 差异",
-    "note": "同上"
+    "test": "thsdsource::tests::fuyao_klines_popularity_and_changes_mapping；live::tests::ths_routes_use_fuyao_and_degrade_when_key_missing（Fuyao hot-stock-list mock、北交所过滤、非法 limit、无 Key 503）",
+    "note": "Fuyao special_data_hot_stock_list（24h 日榜，单次最多100条），未配置 Key 时 503 同花顺数据源不可用；真实 Key 在线验收待 Q-002",
+    "verification": "离线/本地已验证"
   },
   "GET /api/nt/groups": {
     "status": "VERIFIED",

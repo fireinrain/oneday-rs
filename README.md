@@ -24,6 +24,7 @@ src/
   config.rs state.rs            配置与共享 AppState
   db.rs store.rs                多方言数据库访问层（SQLite/MySQL/PostgreSQL）与共享数据访问函数
   codes.rs                      北交所（4/8/92、.BJ）排除与代码归一化工具
+  thsdsource.rs                 同花顺开放数据 Fuyao 适配（hithink-finance-rs：历史涨跌停池/人气榜/日K兜底/异动）
   cache.rs tasks.rs security.rs Redis 缓存、后台任务池、认证与权限
   extract.rs error.rs response.rs time.rs
   scheduler.rs                  后台调度器（10 个循环：日更 / 盘前因子 / 热榜 / 代理池 / 回补 /
@@ -74,7 +75,8 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 | `CORS_ALLOW_ORIGINS` | 允许的跨域来源（逗号分隔；空 = 不启用 CORS） | `""` |
 | `AUTH_ALLOW_LEGACY_TOKEN` | 是否启用旧版稳定令牌（仅非默认管理员密码时生效） | `false` |
 | `LOGIN_MAX_FAILS` / `LOGIN_IP_MAX_FAILS` / `LOGIN_WINDOW_SEC` | 登录失败限流阈值/窗口秒数 | `5` / `20` / `900` |
-| `THS_SESSION_DIR` / `THS_USERNAME` / `THS_PASSWORD` / `THS_LIMIT_CODES` | 同花顺会话配置 | 空 |
+| `HITHINK_FINANCE_API_KEY` / `HITHINK_FINANCE_BASE_URL` | 同花顺开放数据 Fuyao（Hithink Financial API，`hithink-finance-rs`）API Key / 服务地址（兼容环境变量 `FUYAO_API_KEY`；也可配置 `[ths] api_key/base_url`） | 空 / `https://fuyao.aicubes.cn` |
+| `THS_SESSION_DIR` / `THS_USERNAME` / `THS_PASSWORD` / `THS_LIMIT_CODES` | 同花顺历史配置（`limit_codes` 仍用于 Fuyao 历史回补测试限流；会话/账号字段为 Python 兼容保留，Rust 不使用） | 空 |
 | `NATIONALTM_MOCK` | 国家队数据 Mock 模式 | `false` |
 | `GITHUB_TOKEN` | 日报仓库拉取 Token（私有库需 repo 权限） | 空 |
 | `STOCK_REPORT_REPO` / `GITHUB_REPO` | 日报仓库（`owner/repo`，`GITHUB_REPO` 优先） | `fireinrain/fight-for-stock` |
@@ -179,6 +181,16 @@ cargo clippy --all-targets
 ```
 
 契约测试与行为对比方法见 `migration/CONTRACT_TESTING.md`，逐接口状态见 `migration/API_COMPATIBILITY_MATRIX.md`（由 `migration/tools/gen_routes.py` 生成），各模块实现记录见 `migration/modules/<module>.md`。
+
+## 同花顺 Fuyao 数据源
+
+原 Python 使用闭源 `thsdk` 原生库；Rust 使用 [`hithink-finance-rs`](https://crates.io/crates/hithink-finance-rs) 访问同花顺开放的 Fuyao REST API：
+
+- 在 [Fuyao 控制台](https://fuyao.aicubes.cn/admin/) 申请 API Key，通过环境变量 `HITHINK_FINANCE_API_KEY`（兼容 `FUYAO_API_KEY`）或 `config.toml` 的 `[ths] api_key` 配置；`HITHINK_FINANCE_BASE_URL` / `[ths] base_url` 可覆盖服务地址。
+- 未配置 Key 时不启用该源：历史池兜底返回 `{status:"unavailable",source:"thsdk"}`，`/api/live/ths/*` 返回 503「同花顺数据源不可用」，与原降级路径一致。
+- 已覆盖：历史涨停/炸板/跌停池回补（按交易日分页遍历 Fuyao 三池）、个股人气榜（24h 热股榜，过滤北交所）、日 K 第三兜底源（`adjust=none`）、盘口异动路由（由 Fuyao 个股异动解读字段适配）。Fuyao 公开 API 无股票行业映射接口，行业字段仍由持久缓存 + 东财 `f100` 补齐；真实 Key 在线验收与字段差异记录在 `migration/NEEDS_CONFIRMATION.md` Q-002。
+
+- `migration/ERROR_CODES.md`：统一错误码与上游 HTTP 错误文案设计（Q-014）
 
 ## 迁移文档
 

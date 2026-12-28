@@ -103,11 +103,17 @@ pub async fn refresh_proxies(http: &reqwest::Client, cache: &AppCache, reuse_ok:
             .timeout(Duration::from_secs(8))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::error::format_reqwest_error(&e))?;
         if !r.status().is_success() {
-            return Err(format!("HTTP {}", r.status().as_u16()));
+            return Err(crate::error::requests_http_error(
+                r.status(),
+                r.url().as_str(),
+            ));
         }
-        let text = r.text().await.map_err(|e| e.to_string())?;
+        let text = r
+            .text()
+            .await
+            .map_err(|e| crate::error::format_reqwest_error(&e))?;
         let nodes = parse_nodes(&text);
         if nodes.is_empty() {
             return Err("源返回空列表".to_string());
@@ -240,9 +246,16 @@ async fn fetch_json(
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    let resp = resp.error_for_status().map_err(|e| e.to_string())?;
-    resp.json::<Value>().await.map_err(|e| e.to_string())
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| crate::error::format_reqwest_error(&e))?;
+    let resp = resp
+        .error_for_status()
+        .map_err(|e| crate::error::format_reqwest_error(&e))?;
+    resp.json::<Value>()
+        .await
+        .map_err(|e| crate::error::format_reqwest_error(&e))
 }
 
 fn proxy_client(node: &str) -> Result<reqwest::Client, String> {

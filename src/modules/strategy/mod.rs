@@ -396,7 +396,7 @@ async fn kline(
         crate::time::parse_ymd(&start).unwrap_or_else(|| crate::time::now_cn().date_naive()),
         crate::time::parse_ymd(&end).unwrap_or_else(|| crate::time::now_cn().date_naive()),
     );
-    match store::ensure_kline_tx(&state.http, &state.db, &code, sd, ed).await {
+    match store::ensure_kline_tx(&state.http, &state.db, state.ths.as_ref(), &code, sd, ed).await {
         Ok(_) => {
             rows = store::get_kline_chart(&state.db, &code, &start, &end, &adj).await?;
         }

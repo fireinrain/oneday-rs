@@ -107,9 +107,16 @@ async fn http_json(
             req = req.header(*k, *v);
         }
         let res = async {
-            let resp = req.send().await.map_err(|e| e.to_string())?;
-            let resp = resp.error_for_status().map_err(|e| e.to_string())?;
-            resp.json::<Value>().await.map_err(|e| e.to_string())
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| crate::error::format_reqwest_error(&e))?;
+            let resp = resp
+                .error_for_status()
+                .map_err(|e| crate::error::format_reqwest_error(&e))?;
+            resp.json::<Value>()
+                .await
+                .map_err(|e| crate::error::format_reqwest_error(&e))
         }
         .await;
         match res {

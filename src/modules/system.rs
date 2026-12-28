@@ -72,7 +72,7 @@ async fn health(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
 async fn ready(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     match crate::db::fetch_scalar_i64(&state.db, "SELECT 1", &[]).await {
         Ok(_) => Ok(crate::response::success(json!({"status": "ready"}))),
-        Err(_) => Err(AppError::Http(503, "数据库不可用".into())),
+        Err(_) => Err(AppError::service_unavailable("数据库不可用")),
     }
 }
 

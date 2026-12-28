@@ -108,9 +108,13 @@ async fn get_json(
                 .timeout(Duration::from_secs(state.config.fetch_timeout))
                 .send()
                 .await
-                .map_err(|e| e.to_string())?;
-            let r = r.error_for_status().map_err(|e| e.to_string())?;
-            r.json::<Value>().await.map_err(|e| e.to_string())
+                .map_err(|e| crate::error::format_reqwest_error(&e))?;
+            let r = r
+                .error_for_status()
+                .map_err(|e| crate::error::format_reqwest_error(&e))?;
+            r.json::<Value>()
+                .await
+                .map_err(|e| crate::error::format_reqwest_error(&e))
         }
         .await;
         match res {

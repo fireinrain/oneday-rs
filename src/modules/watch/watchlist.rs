@@ -1031,9 +1031,16 @@ async fn range_data(
     if all_none {
         let end = crate::time::now_cn().date_naive();
         let start = end - chrono::Duration::days(180);
-        if crate::store::ensure_kline_tx(&state.http, &state.db, code, start, end)
-            .await
-            .is_ok()
+        if crate::store::ensure_kline_tx(
+            &state.http,
+            &state.db,
+            state.ths.as_ref(),
+            code,
+            start,
+            end,
+        )
+        .await
+        .is_ok()
         {
             if let Ok((mas, pcts)) = kline_recent_ma_pct(state, code).await {
                 data = pcts;

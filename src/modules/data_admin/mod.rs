@@ -302,9 +302,8 @@ async fn backup_start(State(state): State<AppState>, user: AuthUser) -> AppResul
     let dialect = db::dialect_name(d).to_string();
     let src: Option<PathBuf> = if d == Dialect::Sqlite {
         let Some(db_name) = sqlite_url_database(&state.config.database_url) else {
-            return Err(AppError::Http(
-                400,
-                "当前数据库不是 SQLite，无法导出文件备份".into(),
+            return Err(AppError::bad_request(
+                "当前数据库不是 SQLite，无法导出文件备份",
             ));
         };
         let path = if db_name == ":memory:" {
@@ -643,11 +642,11 @@ async fn backup_download(
     }
     let path = PathBuf::from(&zip_path);
     if !path.exists() {
-        return Err(AppError::Http(500, "backup file missing".into()));
+        return Err(AppError::internal("backup file missing"));
     }
     let file = tokio::fs::File::open(&path)
         .await
-        .map_err(|e| AppError::Http(500, format!("backup file missing: {e}")))?;
+        .map_err(|e| AppError::internal(format!("backup file missing: {e}")))?;
     let guard = DeleteOnDrop {
         path,
         task_id: st.task_id.clone(),
@@ -1075,7 +1074,16 @@ async fn kline_worker(state: AppState, job_id: String, start: String, end: Strin
                 crate::time::parse_ymd(&s).unwrap_or_else(|| crate::time::now_cn().date_naive());
             let ed =
                 crate::time::parse_ymd(&end).unwrap_or_else(|| crate::time::now_cn().date_naive());
-            match crate::store::ensure_kline_tx(&state.http, &state.db, code, sd, ed).await {
+            match crate::store::ensure_kline_tx(
+                &state.http,
+                &state.db,
+                state.ths.as_ref(),
+                code,
+                sd,
+                ed,
+            )
+            .await
+            {
                 Ok(_) => update_job(&job_id, |j| j.fetched += 1),
                 Err(e) => update_job(&job_id, |j| {
                     j.failed_count += 1;

@@ -4,14 +4,14 @@
 | 模块 | 作用 | 原实现 | Rust 方案 |
 |---|---|---|---|
 | fetcher.py | 涨停/炸板/跌停池、股票列表、日K（腾讯/东财）、两市成交额、交易日历、Snapshot | akshare + requests + 腾讯 | reqwest 直连对应公开 HTTP；重试上限 2（env `STOCK_FETCH_RETRY`，硬上限 3，非幂等不重试） |
-| thsdsource.py | 同花顺涨停池/行情/板块（thsdk + glibc `hq.so`） | thsdk 2.0.2 | 无 Rust SDK；direct HTTP/降级路径，差异记录 NEEDS_CONFIRMATION |
+| thsdsource.py | 同花顺历史涨跌停池/人气榜/日K兜底/异动 | thsdk 2.0.2（闭源原生） | `hithink-finance-rs 0.1.1` 访问同花顺公开 Fuyao REST（API Key `HITHINK_FINANCE_API_KEY`）；无 Key 保持原 unavailable/503 降级；字段/接口差异记录 NEEDS_CONFIRMATION Q-002 |
 | data/rank_fetcher.py, market_live.py | 全网热榜（同花顺/东财/淘股吧）、实时行情、涨跌停变化 | requests + HTML 解析 | reqwest + regex/字符串解析 |
 | fundflow.py | 板块资金流（东财 push2delay、财联社降级、同花顺） | requests | reqwest；保留 25s 预算、3 次熔断、300s 冷却、last_good 缓存与降级 |
 | auction_logic.py | 集合竞价 AQS 评分 | 纯计算 + 东财/腾讯快照 | 纯 Rust 计算 + reqwest |
 | usmarket.py / crypto.py | 美股指数/热门股、加密行情（CoinLore/Gate 等） | requests + Redis last_good | reqwest + Redis last_good（失败回退） |
 | cb_fetcher.py | 可转债列表/日线、放量扫描 | akshare/东财 | reqwest |
 | nationaltm/* | 国家队持仓（季报/十大流通股东）、历史成本、监控 | akshare/东财/巨潮等 + 本地分析 | reqwest + 本地分析；支持 `NATIONALTM_MOCK` |
-| report.py | 每日报告读取（本地 `stock-report` markdown，回落 GitHub） | 文件系统 + GitHub API | 文件系统 + reqwest（`GITHUB_TOKEN`/`STOCK_REPORT_REPO`） |
+| report.py | 每日报告读取（本地 `stock-report` markdown，回落 GitHub） | 文件系统 + GitHub API | 文件系统 + reqwest（`GITHUB_TOKEN`/`STOCK_REPORT_REPO`、`GITHUB_REPO`/`GITHUB_BRANCH`） |
 | xuanxue | 玄学日历/预测 | vendored lunar-python 1.4.8 | 自实现农历/干支/节气算法（以 Python 输出为 oracle 做 golden tests） |
 
 ## 后台调度（scheduler.py）

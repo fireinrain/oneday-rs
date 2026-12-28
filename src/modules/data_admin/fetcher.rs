@@ -446,9 +446,19 @@ fn maybe_stale(d: &str) -> bool {
     days_between(d).map(|x| x > 35).unwrap_or(false)
 }
 
-/// thsdk 历史兜底在 Rust 侧不可用（Q-002），返回与源 `unavailable` 分支一致的结构。
-fn thsdk_unavailable(d: &str) -> Value {
-    json!({"date": d, "status": "unavailable", "source": "thsdk"})
+/// 历史涨跌停池兜底：原 `_try_thsdk`，Rust 通过同花顺 Fuyao 公开 API 实现
+/// （未配置 `HITHINK_FINANCE_API_KEY` 时 `ensure_history` 返回 `unavailable`）。
+async fn try_ths_history(state: &AppState, d: &str) -> AppResult<Value> {
+    let st = crate::thsdsource::ensure_history(state, d).await;
+    if st == "cached" || st == "unavailable" {
+        return Ok(json!({"date": d, "status": st, "source": "thsdk"}));
+    }
+    let trading = crate::store::is_trading_day(&state.db, d)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    Ok(json!({"date": d, "status": "no_data", "trading_day": trading}))
 }
 
 /// 抓取某日涨跌停池入库；非交易日/盘中/历史超期等边界与源一致。
@@ -475,12 +485,12 @@ pub async fn ensure_pool_date(state: &AppState, date_: &str) -> AppResult<Value>
         return Ok(json!({"date": d, "status": "cached"}));
     }
     if is_old_date(&d) {
-        return Ok(thsdk_unavailable(&d));
+        return try_ths_history(state, &d).await;
     }
     let (zu, zb, dt) = fetch_limit_up(state, &d).await;
     if zu.is_empty() && zb.is_empty() && dt.is_empty() {
         if maybe_stale(&d) {
-            return Ok(thsdk_unavailable(&d));
+            return try_ths_history(state, &d).await;
         }
         return Ok(json!({"date": d, "status": "no_data", "trading_day": false}));
     }

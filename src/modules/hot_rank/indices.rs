@@ -59,13 +59,15 @@ async fn get_json(
                 .timeout(std::time::Duration::from_secs(state.config.fetch_timeout))
                 .send()
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| crate::error::format_reqwest_error(&e))?;
             // 对齐 requests.raise_for_status() 的错误文本：
             // `{status} {Client|Server} Error: {reason} for url: {full_url}`
             if !r.status().is_success() {
                 return Err(requests_http_error(r.status(), r.url().as_str()));
             }
-            r.json::<Value>().await.map_err(|e| e.to_string())
+            r.json::<Value>()
+                .await
+                .map_err(|e| crate::error::format_reqwest_error(&e))
         }
         .await;
         match res {
@@ -90,21 +92,9 @@ fn round2(x: f64) -> f64 {
     }
 }
 
-/// 对齐 `requests.Response.raise_for_status()` 的错误文本：
-/// `{status} {Client|Server} Error: {reason} for url: {url}`。
+/// 兼容导出：统一实现见 [`crate::error::requests_http_error`]。
 pub fn requests_http_error(status: axum::http::StatusCode, url: &str) -> String {
-    let kind = if status.is_client_error() {
-        "Client Error"
-    } else {
-        "Server Error"
-    };
-    format!(
-        "{} {}: {} for url: {}",
-        status.as_u16(),
-        kind,
-        status.canonical_reason().unwrap_or(""),
-        url
-    )
+    crate::error::requests_http_error(status, url)
 }
 
 async fn minute(State(state): State<AppState>) -> AppResult<Json<Value>> {

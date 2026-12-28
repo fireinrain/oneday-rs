@@ -17,6 +17,8 @@ pub struct AppState {
     pub cache: AppCache,
     pub tasks: TaskManager,
     pub http: reqwest::Client,
+    /// 同花顺 Fuyao 公开数据源客户端（未配置 HITHINK_FINANCE_API_KEY 时为 None）
+    pub ths: Option<hithink_finance_rs::AsyncClient>,
     pub legacy_token: String,
     pub login_guard: crate::login_guard::LoginGuard,
     pub started_at: Instant,
@@ -63,12 +65,24 @@ impl AppState {
             },
         );
         let tasks = TaskManager::from_config(&cfg);
+        let ths = match crate::thsdsource::build_client(&crate::thsdsource::ThsSettings {
+            api_key: cfg.hithink_api_key.clone(),
+            base_url: cfg.hithink_base_url.clone(),
+            timeout_sec: cfg.fetch_timeout.max(15),
+        }) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("{e}");
+                None
+            }
+        };
         let state = Self {
             config: cfg,
             db,
             cache: AppCache::new(),
             tasks,
             http,
+            ths,
             legacy_token,
             login_guard,
             started_at: Instant::now(),

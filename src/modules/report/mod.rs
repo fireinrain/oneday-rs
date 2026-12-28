@@ -318,7 +318,7 @@ async fn fetch_github_tree(state: &AppState) -> AppResult<Vec<ReportRow>> {
     let resp = req
         .send()
         .await
-        .map_err(|e| AppError::bad_gateway(format!("GitHub API 获取失败：{e}")))?;
+        .map_err(|e| AppError::upstream_reqwest("GitHub API 获取失败", &e))?;
     let status = resp.status().as_u16();
     if status == 404 {
         return Err(AppError::bad_gateway(
@@ -327,12 +327,15 @@ async fn fetch_github_tree(state: &AppState) -> AppResult<Vec<ReportRow>> {
         ));
     }
     if status != 200 {
-        return Err(AppError::bad_gateway(format!("GitHub API 错误：{status}")));
+        return Err(AppError::upstream(
+            "GitHub API 获取失败",
+            crate::error::requests_http_error(resp.status(), &url),
+        ));
     }
     let v: Value = resp
         .json()
         .await
-        .map_err(|e| AppError::bad_gateway(format!("GitHub API 解析失败：{e}")))?;
+        .map_err(|e| AppError::upstream_reqwest("GitHub API 解析失败", &e))?;
     let now = crate::time::now_cn().timestamp();
     let mut rows = Vec::new();
     for item in v
@@ -394,15 +397,18 @@ async fn fetch_github_content(state: &AppState, path: &str) -> AppResult<String>
     let resp = req
         .send()
         .await
-        .map_err(|e| AppError::bad_gateway(format!("GitHub 下载失败：{e}")))?;
+        .map_err(|e| AppError::upstream_reqwest("GitHub 下载失败", &e))?;
     let status = resp.status().as_u16();
     if status != 200 {
-        return Err(AppError::bad_gateway(format!("GitHub 下载失败：{status}")));
+        return Err(AppError::upstream(
+            "GitHub 下载失败",
+            crate::error::requests_http_error(resp.status(), &url),
+        ));
     }
     let v: Value = resp
         .json()
         .await
-        .map_err(|e| AppError::bad_gateway(format!("GitHub 下载失败：{e}")))?;
+        .map_err(|e| AppError::upstream_reqwest("GitHub 下载失败", &e))?;
     let content = v.get("content").and_then(Value::as_str).unwrap_or("");
     if v.get("encoding").and_then(Value::as_str) == Some("base64") {
         let cleaned: String = content.chars().filter(|c| !c.is_whitespace()).collect();
@@ -428,13 +434,10 @@ async fn scan(state: &AppState) -> AppResult<(Vec<ReportRow>, &'static str)> {
             if base.is_some() {
                 Ok((Vec::new(), "local"))
             } else {
-                Err(AppError::Http(
-                    503,
-                    format!(
-                        "本地 stock-report 目录不存在且 GitHub API 获取失败：{}",
-                        e.message()
-                    ),
-                ))
+                Err(AppError::service_unavailable(format!(
+                    "本地 stock-report 目录不存在且 GitHub API 获取失败：{}",
+                    e.message()
+                )))
             }
         }
     }
@@ -654,7 +657,7 @@ async fn report_content(
             return Err(AppError::not_found("报告不存在"));
         }
         let bytes = std::fs::read(&path_res)
-            .map_err(|e| AppError::Http(500, format!("读取报告失败：{e}")))?;
+            .map_err(|e| AppError::internal(format!("读取报告失败：{e}")))?;
         let content = String::from_utf8_lossy(&bytes).to_string();
         let mtime_ts = std::fs::metadata(&path_res)
             .ok()

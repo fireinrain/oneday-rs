@@ -36,6 +36,7 @@ bytes = "1"
 http = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tyme4rs = "1.5.3"
+hithink-finance-rs = "0.1.1"
 
 [profile.release]
 opt-level = 3

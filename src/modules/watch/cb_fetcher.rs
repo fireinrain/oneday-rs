@@ -77,9 +77,13 @@ async fn get_json(state: &AppState, url: &str, params: &[(&str, String)]) -> Res
                 .header("Referer", "https://quote.eastmoney.com/")
                 .send()
                 .await
-                .map_err(|e| e.to_string())?;
-            let r = r.error_for_status().map_err(|e| e.to_string())?;
-            r.json::<Value>().await.map_err(|e| e.to_string())
+                .map_err(|e| crate::error::format_reqwest_error(&e))?;
+            let r = r
+                .error_for_status()
+                .map_err(|e| crate::error::format_reqwest_error(&e))?;
+            r.json::<Value>()
+                .await
+                .map_err(|e| crate::error::format_reqwest_error(&e))
         }
         .await;
         match res {
@@ -323,8 +327,11 @@ async fn kline_tx(
         .header("Referer", "https://quote.eastmoney.com/")
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    let text = resp.text().await.map_err(|e| e.to_string())?;
+        .map_err(|e| crate::error::format_reqwest_error(&e))?;
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| crate::error::format_reqwest_error(&e))?;
     let start = text
         .find("={")
         .ok_or_else(|| "腾讯日K响应格式异常".to_string())?;
