@@ -195,9 +195,9 @@ fn uuid_like() -> String {
 }
 
 fn djb_hash(s: &str) -> u32 {
-    let mut h: u32 = 5381;
-    for b in s.bytes() {
-        h = h.wrapping_mul(33).wrapping_add(b as u32);
+    let mut h: u32 = 0;
+    for ch in s.chars() {
+        h = (h.wrapping_mul(31)).wrapping_add(ch as u32);
     }
     h
 }
@@ -205,54 +205,66 @@ fn djb_hash(s: &str) -> u32 {
 fn base64_custom(data: &[u8]) -> String {
     const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
+    let n = data.len();
     let mut i = 0;
-    while i < data.len() {
-        let b0 = data[i] as u32;
-        let b1 = if i + 1 < data.len() {
-            data[i + 1] as u32
-        } else {
-            0
-        };
-        let b2 = if i + 2 < data.len() {
-            data[i + 2] as u32
-        } else {
-            0
-        };
-        out.push(ALPHA[(b0 >> 2) as usize] as char);
-        if i + 1 < data.len() {
-            out.push(ALPHA[(((b0 & 3) << 4) | (b1 >> 4)) as usize] as char);
+    while i < n {
+        let a = data[i] as u32;
+        let b = if i + 1 < n { data[i + 1] as u32 } else { 0 };
+        let c = if i + 2 < n { data[i + 2] as u32 } else { 0 };
+        let tri = (a << 16) | (b << 8) | c;
+        out.push(ALPHA[((tri >> 18) & 63) as usize] as char);
+        out.push(ALPHA[((tri >> 12) & 63) as usize] as char);
+        if i + 1 < n {
+            out.push(ALPHA[((tri >> 6) & 63) as usize] as char);
         }
-        if i + 2 < data.len() {
-            out.push(ALPHA[(((b1 & 15) << 2) | (b2 >> 6)) as usize] as char);
-        } else if i + 1 < data.len() {
-            out.push(ALPHA[((b1 & 15) << 2) as usize] as char);
-        }
-        if i + 2 < data.len() {
-            out.push(ALPHA[(b2 & 63) as usize] as char);
+        if i + 2 < n {
+            out.push(ALPHA[(tri & 63) as usize] as char);
         }
         i += 3;
     }
     out
 }
 
-/// 生成 hexin-v 指纹 token（对齐 pywencai hexin.py）。
-fn make_token(server_time: i64) -> String {
+/// 18 字段指纹编码（对齐 pywencai hexin.encode）。
+fn encode_fields(fields: &[u32; 18]) -> String {
     let widths: [u32; 18] = [4, 4, 4, 4, 1, 1, 1, 3, 2, 2, 2, 2, 2, 2, 2, 4, 2, 1];
-    let mut now_nanos = std::time::SystemTime::now()
+    let mut raw: Vec<u8> = Vec::new();
+    for (v, width) in fields.iter().zip(widths.iter()) {
+        let f = *v;
+        for k in (0..*width).rev() {
+            raw.push(((f >> (8 * k)) & 255) as u8);
+        }
+    }
+    let mut u: u32 = 0;
+    for b in &raw {
+        u = (u.wrapping_shl(5).wrapping_sub(u)).wrapping_add(*b as u32);
+    }
+    let cs = (u & 255) as u8;
+    let mut outp: Vec<u8> = vec![3, cs];
+    let mut c: u32 = cs as u32;
+    for b in &raw {
+        outp.push((*b) ^ ((c & 255) as u8));
+        c = (!(131u32.wrapping_mul(c))) & 0xffff_ffff;
+    }
+    base64_custom(&outp)
+}
+
+/// 生成 hexin-v 指纹 token（对齐 pywencai hexin.get_token）。
+fn make_token(server_time: i64) -> String {
+    let now_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    // 伪随机 32 位：从时间与地址熵派生（无 unsafe，简单混合）
-    let mut rnd = (now_nanos as u32) ^ (now_nanos >> 32) as u32 ^ 0x9e3779b9;
+    let mut rnd = (now_nanos as u32) ^ ((now_nanos >> 32) as u32) ^ 0x9e37_79b9;
     rnd ^= rnd << 13;
     rnd ^= rnd >> 17;
     rnd ^= rnd << 5;
-    now_nanos ^= now_nanos << 7;
-    let fields: [u64; 18] = [
-        rnd as u64,
-        server_time as u64,
-        now_nanos / 1_000_000_000,
-        djb_hash(UA) as u64,
+    let client_time = (now_nanos / 1_000_000_000) as u32;
+    let fields: [u32; 18] = [
+        rnd,
+        server_time as u32,
+        client_time,
+        djb_hash(UA),
         1,
         10,
         5,
@@ -268,31 +280,25 @@ fn make_token(server_time: i64) -> String {
         0,
         3,
     ];
-    let mut raw: Vec<u8> = Vec::new();
-    for (v, w) in fields.iter().zip(widths.iter()) {
-        let val = *v;
-        let w = *w;
-        let bytes_w = 4usize;
-        let be = (val as u32).to_be_bytes();
-        // 取低 w 字节的大端表示
-        for j in 0..w as usize {
-            raw.push(be[bytes_w - w as usize + j]);
-        }
+    encode_fields(&fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hexin_encode_matches_python_vector() {
+        let ua_hash = djb_hash(UA);
+        assert_eq!(ua_hash, 97803781);
+        let fields: [u32; 18] = [
+            305419896, 1700000000, 1700000001, ua_hash, 1, 10, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3,
+        ];
+        assert_eq!(
+            encode_fields(&fields),
+            "A4qYVQqT25bBb1c6tTLjmcYy23spew7VAP-CeRTDNl1oxyqB_Ate5dCP0onn"
+        );
     }
-    let mut u: u64 = 0;
-    for (i, b) in raw.iter().enumerate() {
-        let n = *b as u64 ^ ((i as u64) & 0xff);
-        u = ((u << 5).wrapping_sub(u)).wrapping_add(n) & 0xffffffff;
-    }
-    let cs = (u & 0xff) as u32;
-    let mut outp: Vec<u8> = vec![3, cs as u8];
-    let mut c: u32 = cs;
-    for b in &raw {
-        let v = (*b as u32) ^ (c & 0xff);
-        outp.push((v & 0xff) as u8);
-        c = (131u32.wrapping_mul(c)).wrapping_neg();
-    }
-    base64_custom(&outp)
 }
 
 fn find_components(v: &Value, out: &mut Vec<Value>) {
