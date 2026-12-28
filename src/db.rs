@@ -961,6 +961,34 @@ async fn upsert_row_tx(
     Ok(())
 }
 
+/// 单事务「按条件删除旧行 + 批量写入新行」（迁移逐票原子替换，失败整体回滚）。
+pub async fn replace_rows(
+    pool: &AnyPool,
+    delete_sql: &str,
+    delete_binds: &[DbVal],
+    table: &str,
+    rows: &[RowMap],
+    conflict_keys: &[&str],
+) -> AppResult<usize> {
+    let mut tx = pool.begin().await?;
+    let (sql, vals) = prepare_sql_binds(delete_sql, delete_binds);
+    let mut q = sqlx::query(&sql);
+    for b in vals {
+        q = match b {
+            DbVal::Null => q.bind(Option::<String>::None),
+            DbVal::Int(v) => q.bind(v),
+            DbVal::Real(v) => q.bind(v),
+            DbVal::Text(s) => q.bind(s.as_str()),
+        };
+    }
+    q.execute(&mut *tx).await?;
+    for row in rows {
+        upsert_row_tx(&mut tx, table, row, conflict_keys).await?;
+    }
+    tx.commit().await?;
+    Ok(rows.len())
+}
+
 /// 便捷 JSON 转换：Value/Object → RowMap
 pub fn to_row_map(v: &Value) -> RowMap {
     v.as_object().cloned().unwrap_or_default()
@@ -1688,6 +1716,22 @@ pub async fn schema_version(pool: &AnyPool) -> AppResult<i64> {
 ///
 /// 支持：`sqlite:///path/to.db`、`mysql://user:pass@host:3306/db`、
 /// `postgres://user:pass@host:5432/db`（`postgresql://` 同义）。
+/// 对已打开的连接池执行当前 schema 幂等初始化（供 migrate-db CLI 目标库建表/补列/补索引）。
+/// 与 Python `db_migrate._init_target_schema` 一致：只建表/补列/补索引，不向 meta 写 schema_version，
+/// 避免跨库行数校验因目标库多出元数据行而误报。
+pub async fn ensure_schema(pool: &AnyPool) -> AppResult<()> {
+    let ddl = match dialect() {
+        Dialect::Sqlite => sqlite_schema(),
+        Dialect::MySql => mysql_schema(),
+        Dialect::Postgres => postgres_schema(),
+    };
+    apply_table_schema(pool, ddl).await?;
+    migrate_legacy(pool).await?;
+    apply_index_schema(pool, ddl).await?;
+    ensure_indexes(pool).await?;
+    Ok(())
+}
+
 pub async fn init_db(cfg: &Config) -> Result<AnyPool, AppError> {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {

@@ -16,6 +16,25 @@ async fn main() {
         .with_target(true)
         .init();
 
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.len() > 1 {
+        let code = match argv[1].as_str() {
+            "migrate-db" => oneday_rs::db_migrate::run_cli(&argv[2..]).await,
+            "migrate-kline-to-raw" => run_migrate_kline_to_raw(&argv[2..]).await,
+            "migrate-nt-kline-to-raw" => run_migrate_nt_kline_to_raw(&argv[2..]).await,
+            "-h" | "--help" | "help" => {
+                print_cli_help();
+                0
+            }
+            other => {
+                eprintln!("未知子命令: {other}");
+                print_cli_help();
+                2
+            }
+        };
+        std::process::exit(code);
+    }
+
     let config = Config::load();
     tracing::info!("启动配置: {}", redacted_summary(&config));
 
@@ -31,7 +50,7 @@ async fn main() {
     oneday_rs::modules::data_admin::purge_backup_dir();
 
     oneday_rs::modules::nationaltm::init_nt_kline_mode(&state).await;
-    oneday_rs::modules::data_admin::price_migrate::ensure_and_start(&state);
+    oneday_rs::modules::data_admin::price_migrate::ensure_and_start(&state).await;
     // 启动检测/清理国家队 mock 样品数据（MOCK_MODE=false 时）
     if let Some(p) = oneday_rs::modules::nationaltm::mock::cleanup_mock_if_needed(&state).await {
         tracing::info!("启动清理：已移除国家投资 mock 样品数据 {}", p["deleted"]);
@@ -99,5 +118,250 @@ async fn main() {
     .await
     {
         tracing::error!("服务异常退出: {e}");
+    }
+}
+
+fn print_cli_help() {
+    println!("用法:");
+    println!("  oneday-rs                       启动 HTTP 服务");
+    println!("  oneday-rs migrate-db --from URL --to URL [--batch 500] [--no-migrate] [--no-verify] [--tables t1,t2]");
+    println!("  oneday-rs migrate-kline-to-raw [--codes a,b] [--limit N] [--drop-failed] [--dry-run] [--log-every 20]");
+    println!(
+        "  oneday-rs migrate-nt-kline-to-raw [--codes a,b] [--limit N] [--dry-run] [--no-analyze]"
+    );
+    println!("（对应 Python scripts/migrate_db.py、scripts/migrate_kline_to_raw.py、scripts/migrate_nt_kline_to_raw.py）");
+}
+
+/// 解析 `--flag value`、布尔 `--flag`；未知参数返回错误（退出码 2，同 argparse）。
+fn parse_flag_value(args: &[String], i: &mut usize, name: &str) -> Result<String, i32> {
+    *i += 1;
+    match args.get(*i) {
+        Some(v) => Ok(v.clone()),
+        None => {
+            eprintln!("参数 {name} 需要一个值");
+            Err(2)
+        }
+    }
+}
+
+async fn run_migrate_kline_to_raw(args: &[String]) -> i32 {
+    let mut codes = String::new();
+    let mut limit: Option<i64> = None;
+    let mut drop_failed = false;
+    let mut dry_run = false;
+    let mut log_every: i64 = 20;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--codes" => match parse_flag_value(args, &mut i, "--codes") {
+                Ok(v) => codes = v,
+                Err(c) => return c,
+            },
+            "--limit" => match parse_flag_value(args, &mut i, "--limit") {
+                Ok(v) => match v.parse() {
+                    Ok(n) => limit = Some(n),
+                    Err(_) => {
+                        eprintln!("参数 --limit 需要整数");
+                        return 2;
+                    }
+                },
+                Err(c) => return c,
+            },
+            "--log-every" => match parse_flag_value(args, &mut i, "--log-every") {
+                Ok(v) => match v.parse() {
+                    Ok(n) => log_every = n,
+                    Err(_) => {
+                        eprintln!("参数 --log-every 需要整数");
+                        return 2;
+                    }
+                },
+                Err(c) => return c,
+            },
+            "--drop-failed" => drop_failed = true,
+            "--dry-run" => dry_run = true,
+            "-h" | "--help" => {
+                println!("用法: oneday-rs migrate-kline-to-raw [--codes a,b] [--limit N] [--drop-failed] [--dry-run] [--log-every 20]");
+                return 0;
+            }
+            other => {
+                eprintln!("未知参数: {other}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    let code_list: Vec<String> = codes
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let config = Config::load();
+    let state = match AppState::new(config).await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("初始化失败: {}", e.message());
+            return 1;
+        }
+    };
+    let opts = oneday_rs::modules::data_admin::price_migrate::DailyMigrateOptions {
+        codes: if code_list.is_empty() {
+            None
+        } else {
+            Some(code_list)
+        },
+        limit,
+        drop_failed,
+        dry_run,
+        log_every,
+        workers: 1,
+        drop_failed_after: None,
+    };
+    let res = oneday_rs::modules::data_admin::price_migrate::migrate_daily(&state, &opts).await;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string())
+    );
+    let status = res["status"].as_str().unwrap_or("");
+    if matches!(status, "already_raw" | "dry_run" | "migrated") {
+        0
+    } else {
+        1
+    }
+}
+
+async fn run_migrate_nt_kline_to_raw(args: &[String]) -> i32 {
+    let mut codes = String::new();
+    let mut limit: Option<i64> = None;
+    let mut dry_run = false;
+    let mut no_analyze = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--codes" => match parse_flag_value(args, &mut i, "--codes") {
+                Ok(v) => codes = v,
+                Err(c) => return c,
+            },
+            "--limit" => match parse_flag_value(args, &mut i, "--limit") {
+                Ok(v) => match v.parse() {
+                    Ok(n) => limit = Some(n),
+                    Err(_) => {
+                        eprintln!("参数 --limit 需要整数");
+                        return 2;
+                    }
+                },
+                Err(c) => return c,
+            },
+            "--dry-run" => dry_run = true,
+            "--no-analyze" => no_analyze = true,
+            "-h" | "--help" => {
+                println!("用法: oneday-rs migrate-nt-kline-to-raw [--codes a,b] [--limit N] [--dry-run] [--no-analyze]");
+                return 0;
+            }
+            other => {
+                eprintln!("未知参数: {other}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    let code_list: Vec<String> = codes
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let codes_opt = if code_list.is_empty() {
+        None
+    } else {
+        Some(code_list)
+    };
+    let config = Config::load();
+    let state = match AppState::new(config).await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("初始化失败: {}", e.message());
+            return 1;
+        }
+    };
+    if dry_run {
+        let total_rows =
+            oneday_rs::db::count(&state.db, "SELECT COUNT(*) FROM nt_market_data", &[])
+                .await
+                .unwrap_or(0);
+        let code_cnt = oneday_rs::db::count(
+            &state.db,
+            "SELECT COUNT(DISTINCT ts_code) FROM nt_market_data",
+            &[],
+        )
+        .await
+        .unwrap_or(0);
+        let mode = oneday_rs::modules::nationaltm::nt_kline_mode(&state).await;
+        let res = serde_json::json!({
+            "status": "dry_run",
+            "mode": mode,
+            "target_codes": codes_opt.as_ref().map(|v| v.len()).unwrap_or(0),
+            "market_rows": total_rows,
+            "market_codes": code_cnt,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string())
+        );
+        return 0;
+    }
+    let mut effective_codes = codes_opt;
+    if let Some(lim) = limit {
+        if effective_codes.is_none() {
+            let n = lim.max(0);
+            let sql = if n > 0 {
+                "SELECT DISTINCT ts_code FROM nt_market_data ORDER BY ts_code LIMIT ?"
+            } else {
+                "SELECT DISTINCT ts_code FROM nt_market_data WHERE 1 = 0"
+            };
+            let binds: Vec<oneday_rs::db::DbVal> = if n > 0 {
+                vec![oneday_rs::db::DbVal::int(n)]
+            } else {
+                vec![]
+            };
+            let rows = oneday_rs::db::fetch_all(&state.db, sql, &binds)
+                .await
+                .unwrap_or_default();
+            let list: Vec<String> = rows
+                .into_iter()
+                .filter_map(|r| {
+                    r.get("ts_code")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                })
+                .collect();
+            effective_codes = Some(list);
+        }
+    }
+    let opts = oneday_rs::modules::data_admin::price_migrate::NtMigrateOptions {
+        codes: effective_codes,
+        workers: 2,
+        drop_failed_after: None,
+    };
+    let mut res = oneday_rs::modules::data_admin::price_migrate::migrate_nt(&state, &opts).await;
+    let status = res["status"].as_str().unwrap_or("").to_string();
+    if matches!(status.as_str(), "migrated" | "already_raw") && !no_analyze {
+        match oneday_rs::modules::nationaltm::engine::run_analysis(&state).await {
+            Ok(v) => {
+                if let Some(m) = res.as_object_mut() {
+                    m.insert("analysis".into(), v);
+                }
+            }
+            Err(e) => {
+                eprintln!("分析引擎重算失败: {}", e.message());
+            }
+        }
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string())
+    );
+    if matches!(status.as_str(), "migrated" | "already_raw") {
+        0
+    } else {
+        1
     }
 }

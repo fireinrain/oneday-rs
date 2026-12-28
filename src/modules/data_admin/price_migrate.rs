@@ -64,47 +64,46 @@ fn retry_sec() -> u64 {
 }
 
 /// 启动时检测旧口径/缺少 basis_date 的存量并后台自动迁移。
-pub fn ensure_and_start(state: &AppState) -> bool {
+///
+/// 对应 Python `auto_migrate.ensure_and_start()`：先初始化国家队口径标记 → 计算
+/// 是否需要 daily / nt / history 升级 → 无需升级返回 `false`；已在运行返回 `false`；
+/// 否则置状态并起后台任务（后台跑 `run_all`），返回 `true`。
+pub async fn ensure_and_start(state: &AppState) -> bool {
+    super::super::nationaltm::init_nt_kline_mode(state).await;
+    let need_daily = crate::store::kline_price_mode(&state.db)
+        .await
+        .map(|m| m != "raw")
+        .unwrap_or(false);
+    let need_nt = super::super::nationaltm::nt_kline_mode(state).await != "raw";
+    let need_hist = super::super::nationaltm::history_trace::needs_basis_upgrade(state).await;
+    if !need_daily && !need_nt && !need_hist {
+        return false;
+    }
     {
         let g = state_lock().lock().unwrap_or_else(|e| e.into_inner());
         if g.running {
             return false;
         }
     }
-    let st = state.clone();
-    let started = tokio::runtime::Handle::try_current().is_ok();
-    if !started {
-        return false;
-    }
-    tokio::spawn(async move {
-        super::super::nationaltm::init_nt_kline_mode(&st).await;
-        let need_daily = crate::store::kline_price_mode(&st.db)
-            .await
-            .map(|m| m != "raw")
-            .unwrap_or(false);
-        let need_nt = super::super::nationaltm::nt_kline_mode(&st).await != "raw";
-        let need_hist = super::super::nationaltm::history_trace::needs_basis_upgrade(&st).await;
-        if !need_daily && !need_nt && !need_hist {
-            return;
+    set_state(|g| {
+        g.running = true;
+        g.stage = if need_daily {
+            "daily_kline"
+        } else if need_nt {
+            "nt_market_data"
+        } else {
+            "nt_history"
         }
-        set_state(|g| {
-            g.running = true;
-            g.stage = if need_daily {
-                "daily_kline"
-            } else if need_nt {
-                "nt_market_data"
-            } else {
-                "nt_history"
-            }
-            .into();
-            g.done = 0;
-            g.total = 0;
-            g.failed = 0;
-            g.dropped = 0;
-            g.message =
-                "服务启动检测到旧价格口径/历史成本存量，正在自动升级（无需手动操作）".into();
-        });
-        tracing::info!("检测到旧口径存量（daily={need_daily} nt={need_nt} nt_history={need_hist}），启动后台自动升级");
+        .into();
+        g.done = 0;
+        g.total = 0;
+        g.failed = 0;
+        g.dropped = 0;
+        g.message = "服务启动检测到旧价格口径/历史成本存量，正在自动升级（无需手动操作）".into();
+    });
+    tracing::info!("检测到旧口径存量（daily={need_daily} nt={need_nt} nt_history={need_hist}），启动后台自动升级");
+    let st = state.clone();
+    tokio::spawn(async move {
         let ok = run_all(&st).await;
         set_state(|g| {
             g.running = false;
@@ -120,14 +119,24 @@ pub fn ensure_and_start(state: &AppState) -> bool {
     true
 }
 
-async fn run_all(state: &AppState) -> bool {
-    let daily = run_daily(state).await;
-    if !daily {
-        return false;
+/// 自动迁移主流程：daily_kline → nt_market_data → nt_history（必要时重算分析）。
+/// 对齐 Python `auto_migrate._run()`；返回 `false` 表示异常（状态置 error）。
+pub async fn run_all(state: &AppState) -> bool {
+    let need_daily = crate::store::kline_price_mode(&state.db)
+        .await
+        .map(|m| m != "raw")
+        .unwrap_or(false);
+    if need_daily {
+        let daily = run_daily(state).await;
+        if !daily {
+            return false;
+        }
     }
-    let nt = run_nt(state).await;
-    if !nt {
-        return false;
+    if super::super::nationaltm::nt_kline_mode(state).await != "raw" {
+        let nt = run_nt(state).await;
+        if !nt {
+            return false;
+        }
     }
     if super::super::nationaltm::history_trace::needs_basis_upgrade(state).await {
         set_state(|g| {
@@ -160,7 +169,13 @@ async fn run_all(state: &AppState) -> bool {
 
 async fn run_daily(state: &AppState) -> bool {
     loop {
-        let res = migrate_daily_round(state, Some(3)).await;
+        let opts = DailyMigrateOptions {
+            drop_failed_after: Some(3),
+            workers: 4,
+            log_every: 50,
+            ..DailyMigrateOptions::default()
+        };
+        let res = migrate_daily(state, &opts).await;
         let status = res["status"].as_str().unwrap_or("");
         let total = res["codes"].as_i64().unwrap_or(0);
         let remaining = res["remaining"].as_i64().unwrap_or(0);
@@ -174,6 +189,10 @@ async fn run_daily(state: &AppState) -> bool {
             g.message = format!("正在自动迁移日线为不复权原始价（已完成 {done}/{total}）");
         });
         if matches!(status, "already_raw" | "migrated") {
+            tracing::info!(
+                "自动迁移：daily_kline 完成（status={status} rows={}）",
+                res["rows"]
+            );
             return true;
         }
         tracing::warn!(
@@ -186,7 +205,12 @@ async fn run_daily(state: &AppState) -> bool {
 
 async fn run_nt(state: &AppState) -> bool {
     loop {
-        let res = migrate_nt_round(state, Some(3)).await;
+        let opts = NtMigrateOptions {
+            drop_failed_after: Some(3),
+            workers: 3,
+            ..NtMigrateOptions::default()
+        };
+        let res = migrate_nt(state, &opts).await;
         let status = res["status"].as_str().unwrap_or("");
         let total = res["targets"].as_i64().unwrap_or(0);
         let remaining = res["remaining"].as_i64().unwrap_or(0);
@@ -200,12 +224,18 @@ async fn run_nt(state: &AppState) -> bool {
             g.message = format!("正在自动迁移国家队日K为不复权原始价（已完成 {done}/{total}）");
         });
         if matches!(status, "already_raw" | "migrated") {
+            tracing::info!("自动迁移：nt_market_data 完成（status={status}）");
             if status == "migrated" {
                 set_state(|g| {
                     g.stage = "nt_analysis".into();
                     g.message = "国家队日K迁移完成，正在重算分析引擎".into();
                 });
-                let _ = super::super::nationaltm::engine::run_analysis(state).await;
+                if let Err(e) = super::super::nationaltm::engine::run_analysis(state).await {
+                    tracing::warn!(
+                        "自动迁移：重算国家队分析引擎失败：{}",
+                        e.message().chars().take(200).collect::<String>()
+                    );
+                }
             }
             return true;
         }
@@ -215,6 +245,26 @@ async fn run_nt(state: &AppState) -> bool {
         );
         tokio::time::sleep(std::time::Duration::from_secs(retry_sec())).await;
     }
+}
+
+/// 手动迁移日线选项（对齐 `kline_migrate.migrate(...)` 参数）。
+#[derive(Clone, Debug, Default)]
+pub struct DailyMigrateOptions {
+    pub codes: Option<Vec<String>>,
+    pub limit: Option<i64>,
+    pub drop_failed: bool,
+    pub dry_run: bool,
+    pub log_every: i64,
+    pub workers: usize,
+    pub drop_failed_after: Option<i64>,
+}
+
+/// 手动迁移国家队日K选项（对齐 `nationaltm.migrate.migrate_round(...)` 参数）。
+#[derive(Clone, Debug, Default)]
+pub struct NtMigrateOptions {
+    pub codes: Option<Vec<String>>,
+    pub workers: usize,
+    pub drop_failed_after: Option<i64>,
 }
 
 async fn marker(pool: &sqlx::AnyPool, prefix: &str, code: &str) -> Option<String> {
@@ -335,22 +385,23 @@ async fn migrate_daily_code(state: &AppState, code: &str) -> (bool, String, usiz
         Ok(true) => {}
         _ => return (false, "复权因子同步失败".into(), 0),
     }
-    if let Err(e) = db::execute(
+    if let Err(e) = db::replace_rows(
         &state.db,
         "DELETE FROM daily_kline WHERE code = ?",
         &[DbVal::text(code)],
+        "daily_kline",
+        &new_rows,
+        &["code", "date"],
     )
     .await
     {
-        return (false, format!("删除旧日线失败: {}", e.message()), 0);
-    }
-    if let Err(e) = db::upsert_many(&state.db, "daily_kline", &new_rows, &["code", "date"]).await {
-        return (false, format!("写入新日线失败: {}", e.message()), 0);
+        return (false, format!("整票替换旧日线失败: {}", e.message()), 0);
     }
     (true, String::new(), new_rows.len())
 }
 
-pub async fn migrate_daily_round(state: &AppState, drop_failed_after: Option<i64>) -> Value {
+/// 手动/自动日线迁移（对齐 `kline_migrate.migrate`，支持 codes/limit/dry_run/drop_failed）。
+pub async fn migrate_daily(state: &AppState, opts: &DailyMigrateOptions) -> Value {
     let mode = crate::store::kline_price_mode(&state.db)
         .await
         .unwrap_or_else(|_| "raw".into());
@@ -361,12 +412,25 @@ pub async fn migrate_daily_round(state: &AppState, drop_failed_after: Option<i64
     )
     .await
     .unwrap_or_default();
-    let universe: Vec<String> = codes_rows
+    let mut universe: Vec<String> = codes_rows
         .into_iter()
-        .filter_map(|r| r.get("code").and_then(Value::as_str).map(str::to_string))
+        .filter_map(|r| r.get("code").and_then(|v| v.as_str()).map(str::to_string))
         .collect();
+    if let Some(list) = &opts.codes {
+        let wanted: std::collections::HashSet<String> = list
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        universe.retain(|c| wanted.contains(c));
+    }
     if mode == "raw" {
-        return json!({"status": "already_raw", "mode": mode, "codes": universe.len(), "message": "daily_kline 已是原始价口径，无需迁移"});
+        return json!({
+            "status": "already_raw",
+            "mode": mode,
+            "codes": universe.len(),
+            "message": "daily_kline 已是原始价口径，无需迁移",
+        });
     }
     let mut pending = Vec::new();
     for c in &universe {
@@ -374,104 +438,182 @@ pub async fn migrate_daily_round(state: &AppState, drop_failed_after: Option<i64
             pending.push(c.clone());
         }
     }
-    let _ = crate::store::set_kline_price_mode(&state.db, "migrating").await;
+    if let Some(lim) = opts.limit {
+        pending.truncate(lim.max(0) as usize);
+    }
+    if opts.dry_run {
+        return json!({
+            "status": "dry_run",
+            "mode": mode,
+            "codes": universe.len(),
+            "pending": pending.len(),
+            "sample": pending.iter().take(10).cloned().collect::<Vec<_>>(),
+        });
+    }
     let mut processed = 0i64;
     let mut ok_n = 0i64;
     let mut failed_n = 0i64;
     let mut total_rows = 0usize;
     let mut failures: Vec<Value> = Vec::new();
-    for code in &pending {
-        let (ok, msg, nrows) = migrate_daily_code(state, code).await;
-        processed += 1;
-        if ok {
-            ok_n += 1;
-            total_rows += nrows;
-            let _ = db::set_meta(&state.db, &format!("mkraw:done:{code}"), "1").await;
-            if marker(&state.db, "mkraw:fail:", code)
-                .await
-                .map(|s| !s.is_empty())
-                .unwrap_or(false)
-            {
-                let _ = db::set_meta(&state.db, &format!("mkraw:fail:{code}"), "").await;
-                let _ = db::set_meta(&state.db, &format!("mkraw:failn:{code}"), "").await;
-            }
-        } else {
-            failed_n += 1;
-            let short: String = msg.chars().take(200).collect();
-            failures.push(json!([code, short]));
-            let _ = db::set_meta(&state.db, &format!("mkraw:fail:{code}"), &short).await;
-            let prev = parse_failn(marker(&state.db, "mkraw:failn:", code).await);
-            let _ = db::set_meta(
-                &state.db,
-                &format!("mkraw:failn:{code}"),
-                &(prev + 1).to_string(),
-            )
+    if !pending.is_empty() {
+        let _ = crate::store::set_kline_price_mode(&state.db, "migrating").await;
+        let n_workers = opts.workers.max(1).min(pending.len());
+        use futures::StreamExt;
+        let outcomes: Vec<(String, (bool, String, usize))> =
+            futures::stream::iter(pending.iter().cloned().map(|code| {
+                let st = state.clone();
+                async move {
+                    let out = migrate_daily_code(&st, &code).await;
+                    (code, out)
+                }
+            }))
+            .buffered(n_workers)
+            .collect()
             .await;
-            tracing::warn!("迁移失败 {code}: {short}");
+        for (code, (ok, msg, nrows)) in outcomes {
+            processed += 1;
+            if ok {
+                ok_n += 1;
+                total_rows += nrows;
+                let _ = db::set_meta(&state.db, &format!("mkraw:done:{code}"), "1").await;
+                if marker(&state.db, "mkraw:fail:", &code)
+                    .await
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+                {
+                    let _ = db::set_meta(&state.db, &format!("mkraw:fail:{code}"), "").await;
+                    let _ = db::set_meta(&state.db, &format!("mkraw:failn:{code}"), "").await;
+                }
+            } else {
+                failed_n += 1;
+                let short: String = msg.chars().take(200).collect();
+                failures.push(json!([code, short]));
+                let _ = db::set_meta(&state.db, &format!("mkraw:fail:{code}"), &short).await;
+                let prev = parse_failn(marker(&state.db, "mkraw:failn:", &code).await);
+                let _ = db::set_meta(
+                    &state.db,
+                    &format!("mkraw:failn:{code}"),
+                    &(prev + 1).to_string(),
+                )
+                .await;
+                tracing::warn!("迁移失败 {code}: {short}");
+            }
+            if opts.log_every > 0
+                && (processed % opts.log_every == 0 || processed as usize == pending.len())
+            {
+                tracing::info!(
+                    "迁移进度 {processed}/{}（成功 {ok_n} 失败 {failed_n}，累计 {total_rows} 行）",
+                    pending.len()
+                );
+            }
         }
     }
+    finalize_daily(
+        state, &universe, failures, mode, processed, ok_n, failed_n, total_rows, opts,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_daily(
+    state: &AppState,
+    universe: &[String],
+    failures: Vec<Value>,
+    mode: String,
+    processed: i64,
+    ok_n: i64,
+    failed_n: i64,
+    total_rows: usize,
+    opts: &DailyMigrateOptions,
+) -> Value {
     let mut remaining: Vec<String> = Vec::new();
-    for c in &universe {
+    for c in universe {
         if marker(&state.db, "mkraw:done:", c).await.as_deref() != Some("1") {
             remaining.push(c.clone());
         }
     }
     let mut dropped: Vec<String> = Vec::new();
-    if let Some(thr) = drop_failed_after {
-        let thr = thr.max(1);
-        let total_n = universe.len();
-        let done_n = total_n.saturating_sub(remaining.len());
-        let allow_drop = total_n <= 10 || (done_n as f64) >= 0.8 * total_n as f64;
-        if !allow_drop {
-            let any_fail = {
-                let mut f = false;
+    if (opts.drop_failed || opts.drop_failed_after.is_some()) && !remaining.is_empty() {
+        let mut to_drop: Vec<String> = Vec::new();
+        if opts.drop_failed {
+            for c in &remaining {
+                if marker(&state.db, "mkraw:fail:", c)
+                    .await
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+                {
+                    to_drop.push(c.clone());
+                }
+            }
+        } else {
+            let thr = opts.drop_failed_after.unwrap_or(1).max(1);
+            let total_n = universe.len();
+            let done_n = total_n.saturating_sub(remaining.len());
+            let allow_drop = total_n <= 10 || (done_n as f64) >= 0.8 * total_n as f64;
+            if !allow_drop {
+                let mut any_fail = false;
                 for c in &remaining {
                     if marker(&state.db, "mkraw:fail:", c)
                         .await
                         .map(|s| !s.trim().is_empty())
                         .unwrap_or(false)
                     {
-                        f = true;
+                        any_fail = true;
                         break;
                     }
                 }
-                f
-            };
-            if any_fail {
-                tracing::error!("自动迁移大面积失败（已完成 {done_n}/{total_n}），暂不自动丢弃失败票，等待下轮重试");
+                if any_fail {
+                    tracing::error!("自动迁移大面积失败（已完成 {done_n}/{total_n}），暂不自动丢弃失败票，等待下轮重试");
+                }
+            }
+            if allow_drop {
+                for c in &remaining {
+                    if !marker(&state.db, "mkraw:fail:", c)
+                        .await
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    let n_fail = parse_failn(marker(&state.db, "mkraw:failn:", c).await);
+                    if n_fail >= thr {
+                        to_drop.push(c.clone());
+                    }
+                }
             }
         }
-        if allow_drop {
-            let mut to_drop = Vec::new();
-            for c in &remaining {
-                if !marker(&state.db, "mkraw:fail:", c)
-                    .await
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-                let n_fail = parse_failn(marker(&state.db, "mkraw:failn:", c).await);
-                if n_fail >= thr {
-                    to_drop.push(c.clone());
-                }
+        for c in to_drop {
+            let _ = db::execute(
+                &state.db,
+                "DELETE FROM daily_kline WHERE code = ?",
+                &[DbVal::text(&c)],
+            )
+            .await;
+            let _ = db::set_meta(&state.db, &format!("mkraw:done:{c}"), "1").await;
+            let _ = db::set_meta(&state.db, &format!("mkraw:fail:{c}"), "").await;
+            let _ = db::set_meta(&state.db, &format!("mkraw:failn:{c}"), "").await;
+            dropped.push(c);
+        }
+        if !dropped.is_empty() {
+            tracing::warn!(
+                "迁移自动/手动丢弃 {} 只持续抓取失败的票（删除其旧日线并放行）：{}",
+                dropped.len(),
+                dropped
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+        }
+        remaining.clear();
+        for c in universe {
+            if marker(&state.db, "mkraw:done:", c).await.as_deref() != Some("1") {
+                remaining.push(c.clone());
             }
-            for c in to_drop {
-                let _ = db::execute(
-                    &state.db,
-                    "DELETE FROM daily_kline WHERE code = ?",
-                    &[DbVal::text(&c)],
-                )
-                .await;
-                let _ = db::set_meta(&state.db, &format!("mkraw:done:{c}"), "1").await;
-                let _ = db::set_meta(&state.db, &format!("mkraw:fail:{c}"), "").await;
-                let _ = db::set_meta(&state.db, &format!("mkraw:failn:{c}"), "").await;
-                dropped.push(c);
-            }
-            remaining.retain(|c| !dropped.contains(c));
         }
     }
-    let base = json!({
+    let mut base = json!({
         "mode_before": mode,
         "codes": universe.len(),
         "processed": processed,
@@ -485,25 +627,23 @@ pub async fn migrate_daily_round(state: &AppState, drop_failed_after: Option<i64
         "dropped_sample": dropped.iter().take(10).cloned().collect::<Vec<_>>(),
     });
     if !remaining.is_empty() {
-        let mut v = base;
-        if let Some(m) = v.as_object_mut() {
+        if let Some(m) = base.as_object_mut() {
             m.insert("status".into(), json!("partial"));
             m.insert("mode".into(), json!("migrating"));
             m.insert(
                 "message".into(),
                 json!(format!(
-                    "仍有 {} 只股票未完成迁移（保持 migrating，重跑会从断点继续）",
+                    "仍有 {} 只股票未完成迁移（保持 migrating，未迁完的票无因子表原样返回）；重跑脚本会从断点继续（已完成的票自动跳过）",
                     remaining.len()
                 )),
             );
         }
-        return v;
+        return base;
     }
     let _ = crate::store::set_kline_price_mode(&state.db, "raw").await;
     let _ = crate::store::delete_meta_prefix(&state.db, "mkraw:").await;
     let _ = db::refresh_kline_year_stat(&state.db).await;
-    let mut v = base;
-    if let Some(m) = v.as_object_mut() {
+    if let Some(m) = base.as_object_mut() {
         m.insert("status".into(), json!("migrated"));
         m.insert("mode".into(), json!("raw"));
         m.insert(
@@ -511,7 +651,15 @@ pub async fn migrate_daily_round(state: &AppState, drop_failed_after: Option<i64
             json!("迁移完成：daily_kline 已切换为原始不复权价口径"),
         );
     }
-    v
+    base
+}
+
+pub async fn migrate_daily_round(state: &AppState, drop_failed_after: Option<i64>) -> Value {
+    let opts = DailyMigrateOptions {
+        drop_failed_after,
+        ..DailyMigrateOptions::default()
+    };
+    migrate_daily(state, &opts).await
 }
 
 async fn migrate_nt_code(state: &AppState, code: &str) -> (bool, String, usize) {
@@ -523,24 +671,17 @@ async fn migrate_nt_code(state: &AppState, code: &str) -> (bool, String, usize) 
     if rows.is_empty() {
         return (false, "抓取为空".into(), 0);
     }
-    if let Err(e) = db::execute(
+    if let Err(e) = db::replace_rows(
         &state.db,
         "DELETE FROM nt_market_data WHERE ts_code = ?",
         &[DbVal::text(code)],
-    )
-    .await
-    {
-        return (false, format!("删除旧日K失败: {}", e.message()), 0);
-    }
-    if let Err(e) = db::upsert_many(
-        &state.db,
         "nt_market_data",
         &rows,
         &["ts_code", "trade_date"],
     )
     .await
     {
-        return (false, format!("写入新日K失败: {}", e.message()), 0);
+        return (false, format!("整票替换旧日K失败: {}", e.message()), 0);
     }
     let code6 = code.split('.').next().unwrap_or(code);
     if let Err(e) = crate::factor::sync_adj_factor(&state.http, &state.db, code6, true).await {
@@ -549,21 +690,38 @@ async fn migrate_nt_code(state: &AppState, code: &str) -> (bool, String, usize) 
     (true, String::new(), rows.len())
 }
 
-pub async fn migrate_nt_round(state: &AppState, drop_failed_after: Option<i64>) -> Value {
+/// 国家队日K迁移（对齐 `nationaltm.migrate.migrate_round`，支持 codes/workers/drop_failed_after）。
+pub async fn migrate_nt(state: &AppState, opts: &NtMigrateOptions) -> Value {
     let mode = super::super::nationaltm::nt_kline_mode(state).await;
-    let rows = db::fetch_all(
-        &state.db,
-        "SELECT DISTINCT ts_code FROM nt_market_data ORDER BY ts_code",
-        &[],
-    )
-    .await
-    .unwrap_or_default();
-    let targets: Vec<String> = rows
-        .into_iter()
-        .filter_map(|r| r.get("ts_code").and_then(Value::as_str).map(str::to_string))
-        .collect();
+    let targets: Vec<String> = match &opts.codes {
+        Some(list) => list.iter().filter(|s| !s.is_empty()).cloned().collect(),
+        None => {
+            let rows = db::fetch_all(
+                &state.db,
+                "SELECT DISTINCT ts_code FROM nt_market_data ORDER BY ts_code",
+                &[],
+            )
+            .await
+            .unwrap_or_default();
+            rows.into_iter()
+                .filter_map(|r| {
+                    r.get("ts_code")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                })
+                .collect()
+        }
+    };
     if mode == "raw" {
-        return json!({"status": "already_raw", "mode": mode, "targets": targets.len(), "remaining": 0, "dropped": 0, "ok": 0, "failed": 0});
+        return json!({
+            "status": "already_raw",
+            "mode": mode,
+            "targets": targets.len(),
+            "remaining": 0,
+            "dropped": 0,
+            "ok": 0,
+            "failed": 0,
+        });
     }
     let mut pending = Vec::new();
     for c in &targets {
@@ -571,37 +729,50 @@ pub async fn migrate_nt_round(state: &AppState, drop_failed_after: Option<i64>) 
             pending.push(c.clone());
         }
     }
-    if !pending.is_empty() {
-        let _ = db::set_meta(&state.db, "nt_kline_price_mode", "migrating").await;
-    }
     let mut ok_n = 0i64;
     let mut failed_n = 0i64;
     let mut failures: Vec<Value> = Vec::new();
-    for code in &pending {
-        let (ok, msg, _n) = migrate_nt_code(state, code).await;
-        if ok {
-            ok_n += 1;
-            let _ = db::set_meta(&state.db, &format!("ntmkraw:done:{code}"), "1").await;
-            if marker(&state.db, "ntmkraw:fail:", code)
-                .await
-                .map(|s| !s.is_empty())
-                .unwrap_or(false)
-            {
-                let _ = db::set_meta(&state.db, &format!("ntmkraw:fail:{code}"), "").await;
-                let _ = db::set_meta(&state.db, &format!("ntmkraw:failn:{code}"), "").await;
-            }
-        } else {
-            failed_n += 1;
-            let short: String = msg.chars().take(200).collect();
-            failures.push(json!([code, short]));
-            let _ = db::set_meta(&state.db, &format!("ntmkraw:fail:{code}"), &short).await;
-            let prev = parse_failn(marker(&state.db, "ntmkraw:failn:", code).await);
-            let _ = db::set_meta(
-                &state.db,
-                &format!("ntmkraw:failn:{code}"),
-                &(prev + 1).to_string(),
-            )
+    if !pending.is_empty() {
+        let _ = db::set_meta(&state.db, "nt_kline_price_mode", "migrating").await;
+        let n_workers = opts.workers.max(1).min(pending.len());
+        use futures::StreamExt;
+        let outcomes: Vec<(String, (bool, String, usize))> =
+            futures::stream::iter(pending.iter().cloned().map(|code| {
+                let st = state.clone();
+                async move {
+                    let out = migrate_nt_code(&st, &code).await;
+                    (code, out)
+                }
+            }))
+            .buffered(n_workers)
+            .collect()
             .await;
+        for (code, (ok, msg, _n)) in outcomes {
+            if ok {
+                ok_n += 1;
+                let _ = db::set_meta(&state.db, &format!("ntmkraw:done:{code}"), "1").await;
+                if marker(&state.db, "ntmkraw:fail:", &code)
+                    .await
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+                {
+                    let _ = db::set_meta(&state.db, &format!("ntmkraw:fail:{code}"), "").await;
+                    let _ = db::set_meta(&state.db, &format!("ntmkraw:failn:{code}"), "").await;
+                }
+            } else {
+                failed_n += 1;
+                let short: String = msg.chars().take(200).collect();
+                failures.push(json!([code, short]));
+                let _ = db::set_meta(&state.db, &format!("ntmkraw:fail:{code}"), &short).await;
+                let prev = parse_failn(marker(&state.db, "ntmkraw:failn:", &code).await);
+                let _ = db::set_meta(
+                    &state.db,
+                    &format!("ntmkraw:failn:{code}"),
+                    &(prev + 1).to_string(),
+                )
+                .await;
+                tracing::warn!("国家队日K迁移失败 {code}: {short}");
+            }
         }
     }
     let mut remaining: Vec<String> = Vec::new();
@@ -611,42 +782,72 @@ pub async fn migrate_nt_round(state: &AppState, drop_failed_after: Option<i64>) 
         }
     }
     let mut dropped: Vec<String> = Vec::new();
-    if let Some(thr) = drop_failed_after {
-        let thr = thr.max(1);
-        let total_n = targets.len();
-        let done_n = total_n.saturating_sub(remaining.len());
-        let allow_drop = total_n <= 10 || (done_n as f64) >= 0.8 * total_n as f64;
-        if allow_drop {
-            let mut to_drop = Vec::new();
-            for c in &remaining {
-                if !marker(&state.db, "ntmkraw:fail:", c)
-                    .await
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
-                {
-                    continue;
+    if let Some(thr) = opts.drop_failed_after {
+        if !remaining.is_empty() {
+            let thr = thr.max(1);
+            let total_n = targets.len();
+            let done_n = total_n.saturating_sub(remaining.len());
+            let allow_drop = total_n <= 10 || (done_n as f64) >= 0.8 * total_n as f64;
+            if !allow_drop {
+                let mut any_fail = false;
+                for c in &remaining {
+                    if marker(&state.db, "ntmkraw:fail:", c)
+                        .await
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
+                    {
+                        any_fail = true;
+                        break;
+                    }
                 }
-                let n_fail = parse_failn(marker(&state.db, "ntmkraw:failn:", c).await);
-                if n_fail >= thr {
-                    to_drop.push(c.clone());
+                if any_fail {
+                    tracing::error!("国家队日K迁移大面积失败（已完成 {done_n}/{total_n}），暂不自动丢弃失败票，等待下轮重试");
                 }
             }
-            for c in to_drop {
-                let _ = db::execute(
-                    &state.db,
-                    "DELETE FROM nt_market_data WHERE ts_code = ?",
-                    &[DbVal::text(&c)],
-                )
-                .await;
-                let _ = db::set_meta(&state.db, &format!("ntmkraw:done:{c}"), "1").await;
-                let _ = db::set_meta(&state.db, &format!("ntmkraw:fail:{c}"), "").await;
-                let _ = db::set_meta(&state.db, &format!("ntmkraw:failn:{c}"), "").await;
-                dropped.push(c);
+            if allow_drop {
+                let mut to_drop = Vec::new();
+                for c in &remaining {
+                    if !marker(&state.db, "ntmkraw:fail:", c)
+                        .await
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    let n_fail = parse_failn(marker(&state.db, "ntmkraw:failn:", c).await);
+                    if n_fail >= thr {
+                        to_drop.push(c.clone());
+                    }
+                }
+                for c in to_drop {
+                    let _ = db::execute(
+                        &state.db,
+                        "DELETE FROM nt_market_data WHERE ts_code = ?",
+                        &[DbVal::text(&c)],
+                    )
+                    .await;
+                    let _ = db::set_meta(&state.db, &format!("ntmkraw:done:{c}"), "1").await;
+                    let _ = db::set_meta(&state.db, &format!("ntmkraw:fail:{c}"), "").await;
+                    let _ = db::set_meta(&state.db, &format!("ntmkraw:failn:{c}"), "").await;
+                    dropped.push(c);
+                }
+                if !dropped.is_empty() {
+                    tracing::warn!(
+                        "国家队日K迁移丢弃 {} 只持续抓取失败的票（删除其旧行并放行）：{}",
+                        dropped.len(),
+                        dropped
+                            .iter()
+                            .take(20)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    );
+                }
+                remaining.retain(|c| !dropped.contains(c));
             }
-            remaining.retain(|c| !dropped.contains(c));
         }
     }
-    let base = json!({
+    let mut base = json!({
         "mode_before": mode,
         "targets": targets.len(),
         "ok": ok_n,
@@ -658,8 +859,7 @@ pub async fn migrate_nt_round(state: &AppState, drop_failed_after: Option<i64>) 
         "failures": failures.into_iter().take(20).collect::<Vec<_>>(),
     });
     if !remaining.is_empty() {
-        let mut v = base;
-        if let Some(m) = v.as_object_mut() {
+        if let Some(m) = base.as_object_mut() {
             m.insert("status".into(), json!("partial"));
             m.insert("mode".into(), json!("migrating"));
             m.insert(
@@ -670,17 +870,24 @@ pub async fn migrate_nt_round(state: &AppState, drop_failed_after: Option<i64>) 
                 )),
             );
         }
-        return v;
+        return base;
     }
     let _ = db::set_meta(&state.db, "nt_kline_price_mode", "raw").await;
     let _ = crate::store::delete_meta_prefix(&state.db, "ntmkraw:").await;
-    let mut v = base;
-    if let Some(m) = v.as_object_mut() {
+    if let Some(m) = base.as_object_mut() {
         m.insert("status".into(), json!("migrated"));
         m.insert("mode".into(), json!("raw"));
         m.insert("message".into(), json!("国家队日K已切换为不复权原始价口径"));
     }
-    v
+    base
+}
+
+pub async fn migrate_nt_round(state: &AppState, drop_failed_after: Option<i64>) -> Value {
+    let opts = NtMigrateOptions {
+        drop_failed_after,
+        ..NtMigrateOptions::default()
+    };
+    migrate_nt(state, &opts).await
 }
 
 /// 供 CLI/测试清理使用：已迁移标记。
@@ -707,6 +914,7 @@ mod tests {
     };
 
     static SEQ: AtomicUsize = AtomicUsize::new(0);
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[derive(Default)]
     struct MockCfg {
@@ -800,6 +1008,7 @@ mod tests {
 
     #[tokio::test]
     async fn offline_fixture_daily_nt_history_migration() {
+        let _env_guard = ENV_LOCK.lock().await;
         let mock_cfg = Arc::new(MockCfg::default());
         let app = Router::new()
             .route("/fqkline", get(kline_handler))
@@ -1146,6 +1355,140 @@ mod tests {
         ] {
             assert!(s.get(k).is_some(), "missing status key {k}");
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ensure_and_start_noop_and_run_all_state_transitions() {
+        let _env_guard = ENV_LOCK.lock().await;
+        let mock_cfg = Arc::new(MockCfg::default());
+        let app = Router::new()
+            .route("/fqkline", get(kline_handler))
+            .route("/ntkline", get(nt_kline_handler))
+            .route("/company/{*rest}", get(sina_factor_handler))
+            .route("/history", get(history_handler))
+            .with_state(mock_cfg.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        std::env::set_var("TENCENT_KLINE_URL", format!("{base}/fqkline"));
+        std::env::set_var("EASTMONEY_KLINE_URL", format!("{base}/ntkline"));
+        std::env::set_var(
+            "SINA_FACTOR_URL",
+            format!("{base}/company/{{sym}}/{{kind}}.js"),
+        );
+        std::env::set_var("EASTMONEY_HISTORY_URL", format!("{base}/history"));
+        std::env::set_var("EASTMONEY_FACTOR_URL", format!("{base}/emfactor"));
+        std::env::set_var("PRICE_MIGRATE_RETRY_SEC", "0");
+
+        // 1) 无存量：ensure_and_start 返回 false，状态保持 idle（不误报 done）
+        crate::store::clear_price_mode_cache();
+        let st_idle = new_state("auto-idle").await;
+        set_state(|g| *g = MigState::default());
+        assert!(!ensure_and_start(&st_idle).await);
+        let s = status();
+        assert_eq!(s["running"], false);
+        assert_eq!(s["stage"], "idle");
+
+        // 2) 仅国家队日K存量：run_all 跳过 daily_kline，直接 nt_market_data → nt_analysis
+        crate::store::clear_price_mode_cache();
+        let st_nt = new_state("auto-nt").await;
+        db::set_meta(&st_nt.db, "kline_price_mode", "raw")
+            .await
+            .unwrap();
+        db::set_meta(&st_nt.db, "nt_kline_price_mode", "legacy_qfq")
+            .await
+            .unwrap();
+        set_state(|g| *g = MigState::default());
+        assert!(run_all(&st_nt).await);
+        let s = status();
+        assert_eq!(s["stage"], "nt_analysis");
+        assert_eq!(
+            db::get_meta(&st_nt.db, "nt_kline_price_mode")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("raw")
+        );
+        assert_eq!(s["running"], false);
+
+        // 3) daily + nt 存量：ensure_and_start 置 running/stage 并后台跑完 → done
+        crate::store::clear_price_mode_cache();
+        let st_all = new_state("auto-all").await;
+        seed_daily(&st_all, &["600000".to_string()]).await;
+        let old_nt: Vec<crate::db::RowMap> = vec![crate::db::RowMap::from_iter([
+            ("ts_code".to_string(), json!("600000.SH")),
+            ("trade_date".to_string(), json!("20240102")),
+            ("open".to_string(), json!(88.0)),
+            ("close".to_string(), json!(88.0)),
+            ("high".to_string(), json!(88.0)),
+            ("low".to_string(), json!(88.0)),
+            ("volume".to_string(), json!(1.0)),
+            ("amount".to_string(), json!(1.0)),
+        ])];
+        db::upsert_many(
+            &st_all.db,
+            "nt_market_data",
+            &old_nt,
+            &["ts_code", "trade_date"],
+        )
+        .await
+        .unwrap();
+        db::set_meta(&st_all.db, "nt_kline_price_mode", "legacy_qfq")
+            .await
+            .unwrap();
+        set_state(|g| *g = MigState::default());
+        assert!(ensure_and_start(&st_all).await);
+        let s0 = status();
+        assert_eq!(s0["running"], true);
+        assert_eq!(s0["stage"], "daily_kline");
+        let mut final_status = s0;
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            final_status = status();
+            if final_status["running"] == false {
+                break;
+            }
+        }
+        assert_eq!(final_status["running"], false);
+        assert_eq!(final_status["stage"], "done");
+        assert_eq!(final_status["message"], "价格口径已全部切换为不复权原始价");
+        assert_eq!(
+            crate::store::kline_price_mode(&st_all.db).await.unwrap(),
+            "raw"
+        );
+        assert_eq!(
+            db::get_meta(&st_all.db, "nt_kline_price_mode")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("raw")
+        );
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_all.db,
+                "SELECT close FROM daily_kline WHERE code = ? AND date = ?",
+                &[DbVal::text("600000"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(10.5)
+        );
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_all.db,
+                "SELECT close FROM nt_market_data WHERE ts_code = ? AND trade_date = ?",
+                &[DbVal::text("600000.SH"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(10.5)
+        );
+        // 再调用无存量返回 false
+        assert!(!ensure_and_start(&st_all).await);
         server.abort();
     }
 }

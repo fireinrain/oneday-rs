@@ -99,6 +99,26 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 
 启动时还会执行：安全会话过期清理、过期清理/支撑位存量迁移（track）、备份临时目录清空、国家队 mock 样品清理（按配置）。
 
+## 命令行工具（运维/排障）
+
+Rust 单二进制内置与 Python `backend/scripts/*.py` 对应的子命令（同样支持 `--help`）：
+
+```bash
+# 1) 数据库三方言互迁（对应 scripts/migrate_db.py）
+oneday-rs migrate-db --from sqlite:////app/data/stock.db \
+  --to postgresql://user:pass@host:5432/ffs [--batch 500] [--no-migrate] [--no-verify] [--tables t1,t2]
+
+# 2) 手动/排障触发存量日线迁移为原始价 + 复权因子（对应 scripts/migrate_kline_to_raw.py）
+oneday-rs migrate-kline-to-raw [--codes 600519,000001] [--limit 50] [--drop-failed] [--dry-run] [--log-every 20]
+
+# 3) 手动/排障触发国家队日K全量重抓（对应 scripts/migrate_nt_kline_to_raw.py）
+oneday-rs migrate-nt-kline-to-raw [--codes 600519.SH] [--limit 50] [--dry-run] [--no-analyze]
+```
+
+- 数据库连接从 `STOCK_DATABASE_URL` 或 `config.toml` 读取（`migrate-db` 使用命令行的 `--from`/`--to`）。
+- `migrate-db` 与 Python 一致：目标库自动建表/补列/补索引（`--no-migrate` 关闭）、按表分批流式复制且唯一冲突跳过（可中断重跑）、跳过源库废弃表/列并提示、迁移后逐表校验行数（`--no-verify` 关闭）、PostgreSQL 迁移后重置自增序列；失败输出 `迁移失败: ...` 并返回退出码 1。
+- 两个 kline 迁移命令退出码：`already_raw`/`dry_run`/`migrated` 返回 0，`partial` 返回 1（与 Python 脚本一致）；服务启动后台自动迁移仍由 `auto_migrate` 流程（`price_migrate::ensure_and_start`）负责，日常无需手动执行。
+
 ## 部署
 
 多阶段 `Dockerfile`（Node 构建前端 → Rust 构建二进制并把 `web/vite-app/dist` 内嵌进二进制 → **Alpine 运行时 + 内置 Redis**）：
@@ -145,7 +165,7 @@ cargo clippy --all-targets
 ## 迁移文档
 
 - `migration/audit/PROJECT_AUDIT.md`：源项目画像
-- `migration/audit/routes.csv`、`migration/audit/openapi.json`：157 路径 / 171 操作的基线
+- `migration/audit/routes.csv`、`migration/audit/openapi.json`：当前 186 条路由的基线
 - `migration/audit/models.md`、`database.md`、`integrations.md`、`dependencies.md`、`deployment.md`、`risk-register.md`
 - `migration/API_COMPATIBILITY_MATRIX.md`：接口兼容矩阵
 - `migration/NEEDS_CONFIRMATION.md`：待人工确认项（Q-001…）

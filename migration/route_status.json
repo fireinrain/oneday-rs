@@ -47,7 +47,8 @@
   "GET /api/data/status": {
     "status": "VERIFIED",
     "test": "冒烟 pool_dates 469 / kline_dates / kline_count / kline_codes / db_size；oracle HTTP 对拍：全字段 0 差异（db_size.bytes 依赖各自 DB 文件+WAL 当前大小，结构一致）",
-    "note": ""
+    "note": "price_migration 状态字段已离线夹具验证，真实 1.8GB 存量库后台自动迁移在线验收 PENDING（Q-016/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "POST /api/data/backup": {
     "status": "VERIFIED",
@@ -862,71 +863,85 @@
   "POST /api/wencai/query": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "GET /api/wencai/favorites": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "POST /api/wencai/favorites": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "DELETE /api/wencai/favorites/{fid}": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "GET /api/wencai/subscriptions": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "POST /api/wencai/subscriptions": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "PUT /api/wencai/subscriptions/{sid}": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "DELETE /api/wencai/subscriptions/{sid}": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "GET /api/wencai/subscriptions/{sid}": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "POST /api/wencai/subscriptions/{sid}/run": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "GET /api/wencai/subscriptions/{sid}/runs/{rid}": {
     "status": "VERIFIED",
     "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
-    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "GET /api/hot-rank/heat-list": {
     "status": "VERIFIED",
     "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
-    "note": "离线契约测试通过；真实上游可达性见 Q-023"
+    "note": "离线契约测试通过；真实上游可达性见 Q-023；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "GET /api/hot-rank/heat-proxy/{subpath}": {
     "status": "VERIFIED",
     "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
-    "note": "离线契约测试通过；真实上游可达性见 Q-023"
+    "note": "离线契约测试通过；真实上游可达性见 Q-023；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "POST /api/hot-rank/heat-proxy/{subpath}": {
     "status": "VERIFIED",
     "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
-    "note": "离线契约测试通过；真实上游可达性见 Q-023"
+    "note": "离线契约测试通过；真实上游可达性见 Q-023；离线契约/本地逻辑已验证，真实外部服务在线验收 PENDING（需人工提供凭据/网络，见 NEEDS_CONFIRMATION Q-017/Q-023）",
+    "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   }
 }

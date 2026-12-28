@@ -110,6 +110,7 @@ def main():
             "Status codes": ",".join(op.get("responses", {}).keys()) or "200",
             "Side effects": side_effect(r),
             "Rust status": "NOT_STARTED", "Contract test": "TODO",
+            "Verification": "离线/本地已验证",
             "Notes": op.get("summary") or r["doc"],
         })
     status_file = os.path.join(ROOT, "migration", "route_status.json")
@@ -119,6 +120,8 @@ def main():
         if k in manual:
             row["Rust status"] = manual[k].get("status", row["Rust status"])
             row["Contract test"] = manual[k].get("test", row["Contract test"])
+            if manual[k].get("verification"):
+                row["Verification"] = manual[k]["verification"]
             if manual[k].get("note"):
                 row["Notes"] = manual[k]["note"]
     with open(os.path.join(AUDIT, "routes.csv"), "w", newline="") as f:
@@ -128,16 +131,17 @@ def main():
     with open(os.path.join(ROOT, "migration", "API_COMPATIBILITY_MATRIX.md"), "w") as f:
         f.write("# API 兼容性矩阵\n\n")
         f.write("> 由 `migration/tools/gen_routes.py` 从 `migration/audit/openapi.json` 与 Python 路由扫描生成；迁移进展写入 `migration/route_status.json` 后重跑脚本。\n")
-        f.write("> 状态定义：`NOT_STARTED` / `IN_PROGRESS` / `IMPLEMENTED`（代码完成、契约验证未完成）/ `VERIFIED`（契约+集成测试通过）/ `BLOCKED` / `WONT_MIGRATE`。\n\n")
-        f.write("| ID | Method | Path | Module | Handler | Auth/Role | Request schema | Status codes | Rust 状态 | Contract test | Notes |\n")
-        f.write("|---|---|---|---|---|---|---|---|---|---|---|\n")
+        f.write("> 状态定义：`NOT_STARTED` / `IN_PROGRESS` / `IMPLEMENTED`（代码完成、契约验证未完成）/ `VERIFIED`（离线契约+集成测试通过；若标注 `OFFLINE_VERIFIED_ONLINE_PENDING` 表示真实外部服务/存量库在线验收仍待人工提供凭据与环境，见 NEEDS_CONFIRMATION Q-016/Q-017/Q-023）/ `BLOCKED` / `WONT_MIGRATE`。\n\n")
+        f.write("> `VERIFIED` 不等于在线验收全部完成：`Verification` 列区分「离线/本地已验证」与 `OFFLINE_VERIFIED_ONLINE_PENDING`。当前 pending：`wencai` 11 条、`hot-rank/heat*` 3 条依赖真实凭据/上游；`/api/data/status` 的 price_migration 状态字段离线已验证，真实存量库自动迁移在线验收 pending（Q-016/Q-017/Q-023）。\n\n")
+        f.write("| ID | Method | Path | Module | Handler | Auth/Role | Request schema | Status codes | Rust 状态 | 验证范围 | Contract test | Notes |\n")
+        f.write("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         for r in rows:
-            vals = [r["ID"], r["Method"], r["Path"], r["Module"], r["Handler"], r["Auth/Role"], r["Request schema"], r["Status codes"], r["Rust status"], r["Contract test"], r["Notes"].replace("|", "\\|").replace("\n", " ")]
+            vals = [r["ID"], r["Method"], r["Path"], r["Module"], r["Handler"], r["Auth/Role"], r["Request schema"], r["Status codes"], r["Rust status"], r["Verification"], r["Contract test"], r["Notes"].replace("|", "\\|").replace("\n", " ")]
             f.write("| " + " | ".join(vals) + " |\n")
         f.write("\n## 差异记录\n\n| API ID | 差异 | 是否破坏兼容 | 原因 | 处置方案 | 批准人 |\n|---|---|---|---|---|---|\n")
         f.write("| ALL | 新增运维探针 `/health/live`、`/health/ready` | — | Q-005 已按用户要求与 Python 保持一致 | 已移除，仅保留 `/api/health` | 用户确认 |\n")
         f.write("| ALL | 请求体 16MiB 上限、单请求 300s 超时 | — | Q-006 已按用户要求关闭 | 已移除限制，与 FastAPI 一致 | 用户确认 |\n")
-        f.write("| 新增 | `wencai` 11 条与 `heat` 3 条路由 | 否（源新增功能同步） | Python 未提交新功能全面还原 | 已实现；问财上游真实 Cookie 待契约验证（Q-016/Q-017） | — |\n")
+        f.write("| 新增 | `wencai` 11 条与 `heat` 3 条路由 | 否（源新增功能同步） | Python 新增功能全面还原 | 离线契约测试已通过（VERIFIED）；真实 Cookie/外网在线验收仍待人工提供环境（Q-017/Q-023） | — |\n")
         f.write("| ALL | Redis 按原协议接入，不可用时降级直查 | 否 | 保持 `app/cache.py` 语义 | 无 | — |\n")
         f.write("| ALL | 同花顺 SDK / akshare 非公开接口以 reqwest 直接 HTTP 复刻 | 待验证 | Rust 无等价库 | 逐接口契约验证；差异记入 NEEDS_CONFIRMATION | — |\n")
     print(len(rows), "routes")

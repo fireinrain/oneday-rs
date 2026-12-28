@@ -4,6 +4,7 @@ pub mod cache;
 pub mod calendar;
 pub mod config;
 pub mod db;
+pub mod db_migrate;
 pub mod error;
 pub mod extract;
 pub mod factor;
