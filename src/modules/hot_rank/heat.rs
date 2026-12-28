@@ -13,6 +13,12 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
 const HEAT_ORIGIN: &str = "http://wzslinker.top";
+fn heat_origin() -> String {
+    std::env::var("HEAT_ORIGIN")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| HEAT_ORIGIN.to_string())
+}
 const HEAT_PAGE: &str =
     "/companys/%E6%83%85%E7%BB%AA%E4%B8%BA%E7%8E%8B-01%E5%85%AB%E4%B8%80%E7%83%AD%E6%A6%9C.html";
 const HEAT_PREFIX: &str = "/api/hot-rank/heat-proxy";
@@ -133,7 +139,8 @@ async fn forward_heat(
         return Err(AppError::Http(413, "请求体过大".into()));
     }
     let url = format!(
-        "{HEAT_ORIGIN}{}{}",
+        "{}{}{}",
+        heat_origin(),
         quote_heat_path(&target_path),
         if raw_query.is_empty() {
             String::new()
@@ -159,8 +166,11 @@ async fn forward_heat(
             "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         )
         .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9")
-        .header(reqwest::header::ORIGIN, HEAT_ORIGIN)
-        .header(reqwest::header::REFERER, format!("{HEAT_ORIGIN}/companys/"));
+        .header(reqwest::header::ORIGIN, heat_origin())
+        .header(
+            reqwest::header::REFERER,
+            format!("{}/companys/", heat_origin()),
+        );
     if method == axum::http::Method::POST {
         rb = rb
             .header(
@@ -320,5 +330,70 @@ mod tests {
             "/companys/%E6%83%85.html"
         );
         assert_eq!(quote_heat_path("/js/a b.js"), "/js/a%20b.js");
+    }
+    #[tokio::test]
+    async fn forward_heat_offline_fixture_contract() {
+        use axum::http::StatusCode as AxStatus;
+        let app = Router::new()
+            .route(
+                "/companys/page.html",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/html")],
+                        "<a href=\"/js/a.js\"></a><img src=\"/companys/p.png\">",
+                    )
+                }),
+            )
+            .fallback(|| async { (AxStatus::INTERNAL_SERVER_ERROR, "upstream-error") });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        std::env::set_var("HEAT_ORIGIN", format!("http://{addr}"));
+        let res = forward_heat(
+            "/companys/page.html".into(),
+            String::new(),
+            true,
+            axum::http::Method::GET,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            res.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert_eq!(text, "<a href=\"/api/hot-rank/heat-proxy/js/a.js\"></a><img src=\"/api/hot-rank/heat-proxy/companys/p.png\">");
+        let fail = forward_heat(
+            "/companys/missing.html".into(),
+            String::new(),
+            true,
+            axum::http::Method::GET,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fail.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            fail.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        let fbody = axum::body::to_bytes(fail.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8(fbody.to_vec()).unwrap(), PAGE_FAIL_TEXT);
+        server.abort();
     }
 }

@@ -1173,3 +1173,63 @@ pub fn normalize_factor_events_compat(ev: &[(String, f64)]) -> Vec<(String, f64)
 pub fn _keep_adjust() -> Option<f64> {
     adjust::round_price(Some(1.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_validation_and_cache_key_match_python() {
+        let body = json!({"question": "  今日涨停\t封单额大于1亿  ", "query_type": "STOCK", "page": "2", "per_page": 500});
+        let n = normalize_request(&body).unwrap();
+        assert_eq!(n.question, "今日涨停 封单额大于1亿");
+        assert_eq!(n.query_type, "stock");
+        assert_eq!(n.page, 2);
+        assert_eq!(n.per_page, 100);
+        assert_eq!(cache_key(&n), "api:wencai/query:2c5b8660e1ace947d10771e5");
+        assert_eq!(
+            normalize_request(&json!({"question": ""}))
+                .unwrap_err()
+                .message(),
+            "请输入选股问句，例如「今日涨停，封单额大于1亿」"
+        );
+        assert_eq!(
+            normalize_request(&json!({"question": "x", "query_type": "bad"}))
+                .unwrap_err()
+                .message(),
+            "不支持的查询类型，仅支持 stock（A股）、zhishu（指数）、fund（基金）"
+        );
+        assert_eq!(
+            normalize_request(&json!({"question": "x", "sort_key": "a", "sort_order": "up"}))
+                .unwrap_err()
+                .message(),
+            "排序方向仅支持 asc 或 desc"
+        );
+        assert!(
+            normalize_request(&json!({"question": "x", "sort_key": "k".repeat(81)}))
+                .unwrap()
+                .sort_key
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn wround_half_away_from_zero() {
+        assert_eq!(wround(2.345, 2), 2.35);
+        assert_eq!(wround(-2.345, 2), -2.35);
+    }
+
+    #[test]
+    fn picks_extract_codes_and_round_stats() {
+        let rows = vec![
+            json!({"股票代码": "600000.SH", "股票简称": "浦发银行", "最新价": "10.5", "最新涨跌幅": "1.2%"}),
+            json!({"股票代码": "600000.SH", "股票简称": "重复"}),
+        ];
+        let picks = picks_from_rows(&rows);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(picks[0]["code"], "600000");
+        let st = summarize(&[1.0, -2.0, 0.0], "20260101");
+        assert_eq!(st["win_rate"], json!(33.33));
+        assert_eq!(st["latest_date"], json!("20260101"));
+    }
+}

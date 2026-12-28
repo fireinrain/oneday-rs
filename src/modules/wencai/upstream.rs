@@ -30,6 +30,16 @@ pub struct UpstreamData {
 const ROBOT_URL: &str = "https://www.iwencai.com/unifiedwap/unified-wap/v2/result/get-robot-data";
 const DATALIST_URL: &str = "https://www.iwencai.com/gateway/urp/v7/landing/getDataList";
 const WARMUP_URL: &str = "https://www.iwencai.com/screener";
+
+fn robot_url() -> String {
+    env_str("WENCAI_ROBOT_URL", ROBOT_URL)
+}
+fn datalist_url() -> String {
+    env_str("WENCAI_DATALIST_URL", DATALIST_URL)
+}
+fn warmup_url() -> String {
+    env_str("WENCAI_WARMUP_URL", WARMUP_URL)
+}
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 const ADD_INFO: &str =
     r#"{"urp":{"scene":1,"company":1,"business":1},"contentType":"json","searchInfo":true}"#;
@@ -134,7 +144,7 @@ async fn ensure_session(client: &reqwest::Client) -> Result<(String, String, i64
     let mut other_uid = String::new();
     let mut server_time = now_unix();
     if let Ok(resp) = client
-        .get(WARMUP_URL)
+        .get(warmup_url())
         .header("User-Agent", UA)
         .header(
             "Accept",
@@ -478,7 +488,7 @@ pub async fn query_upstream(
             ("rsh", rsh.as_str()),
         ];
         let resp = client
-            .post(ROBOT_URL)
+            .post(robot_url())
             .header("User-Agent", UA)
             .header("Accept", "application/json, text/plain, */*")
             .header("Content-Type", "application/x-www-form-urlencoded")
@@ -543,6 +553,7 @@ pub async fn query_upstream(
             .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
     });
     let mut column_meta = BTreeMap::new();
+    let mut meta_order: Vec<String> = Vec::new();
     if let Some(cols) = comp.pointer("/data/columns").and_then(Value::as_array) {
         for c in cols {
             if let Some(k) = c
@@ -550,6 +561,9 @@ pub async fn query_upstream(
                 .and_then(Value::as_str)
                 .filter(|k| !k.is_empty())
             {
+                if !meta_order.iter().any(|x| x == k) {
+                    meta_order.push(k.to_string());
+                }
                 column_meta.insert(k.to_string(), c.clone());
             }
         }
@@ -622,7 +636,7 @@ pub async fn query_upstream(
     let mut data_json: Option<Value> = None;
     for _ in 0..retries {
         let resp = client
-            .post(DATALIST_URL)
+            .post(datalist_url())
             .header("User-Agent", UA)
             .header("Accept", "application/json, text/plain, */*")
             .header("Content-Type", "application/x-www-form-urlencoded")
@@ -673,16 +687,24 @@ pub async fn query_upstream(
         ));
     };
     let rows_raw = any_datas(&dj).unwrap_or_default();
-    let mut column_order: Vec<String> = Vec::new();
     let mut rows: Vec<Map<String, Value>> = Vec::new();
+    let mut row_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for r in rows_raw {
         if let Value::Object(m) = r {
             for k in m.keys() {
-                if !column_order.contains(k) {
-                    column_order.push(k.clone());
-                }
+                row_keys.insert(k.clone());
             }
             rows.push(m);
+        }
+    }
+    let mut column_order: Vec<String> = meta_order
+        .iter()
+        .filter(|k| row_keys.contains(*k))
+        .cloned()
+        .collect();
+    for k in row_keys {
+        if !column_order.contains(&k) {
+            column_order.push(k);
         }
     }
     // 本地排序
@@ -765,5 +787,87 @@ mod tests {
             encode_fields(&fields),
             "A4qYVQqT25bBb1c6tTLjmcYy23spew7VAP-CeRTDNl1oxyqB_Ate5dCP0onn"
         );
+    }
+    #[tokio::test]
+    async fn upstream_query_with_offline_fixture() {
+        use axum::{routing::get, routing::post, Json, Router};
+        let comp = json!({
+            "show_type": "xuangu_tableV1",
+            "cid": "comp-1",
+            "puuid": "uuid-1",
+            "data": {
+                "meta": {"extra": {"row_count": 1, "condition": "cond-1"}},
+                "columns": [
+                    {"key": "股票代码", "index_name": "股票代码", "type": "STR"},
+                    {"key": "最新价", "index_name": "最新价", "type": "DOUBLE", "unit": "元"}
+                ]
+            },
+            "config": {"other_info": {"footer_info": {"url": "http://iwencai.local/page?foo=1&bar=2"}}}
+        });
+        let content = json!({"components": [comp]}).to_string();
+        let robot_body = json!({
+            "status_code": 0,
+            "data": {"answer": [{"txt": [{"content": content}]}]}
+        });
+        let datalist_body = json!({
+            "status_code": 0,
+            "data": {"answer": {"components": [{"data": {"datas": [
+                {"股票代码": "600000", "股票简称": "浦发银行", "最新价": "10.50"}
+            ]}}]}}
+        });
+        let app = Router::new()
+            .route(
+                "/screener",
+                get(|| async {
+                    (
+                        [("set-cookie", "other_uid=offline_uid; Path=/")],
+                        "TOKEN_SERVER_TIME=1700000000;",
+                    )
+                }),
+            )
+            .route(
+                "/robot",
+                post(move || {
+                    let b = robot_body.clone();
+                    async move { Json(b) }
+                }),
+            )
+            .route(
+                "/datalist",
+                post(move || {
+                    let b = datalist_body.clone();
+                    async move { Json(b) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        std::env::set_var("WENCAI_WARMUP_URL", format!("{base}/screener"));
+        std::env::set_var("WENCAI_ROBOT_URL", format!("{base}/robot"));
+        std::env::set_var("WENCAI_DATALIST_URL", format!("{base}/datalist"));
+        std::env::set_var("WENCAI_MIN_INTERVAL_MS", "0");
+        std::env::remove_var("WENCAI_PROXY_URL");
+        std::env::remove_var("WENCAI_COOKIE");
+        let up = query_upstream("今日涨停", "stock", 1, 20, "", "")
+            .await
+            .unwrap();
+        assert_eq!(up.total, Some(1));
+        assert_eq!(
+            up.column_order,
+            vec![
+                "股票代码".to_string(),
+                "最新价".to_string(),
+                "股票简称".to_string()
+            ]
+        );
+        assert_eq!(up.rows.len(), 1);
+        assert_eq!(
+            up.rows[0].get("股票简称").and_then(Value::as_str),
+            Some("浦发银行")
+        );
+        server.abort();
     }
 }

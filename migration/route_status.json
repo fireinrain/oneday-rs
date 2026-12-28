@@ -860,73 +860,73 @@
     "note": "Q-005：移除迁移期新增的 /health/live、/health/ready，仅保留与源一致的 /api/health、/api/ready"
   },
   "POST /api/wencai/query": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "GET /api/wencai/favorites": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "POST /api/wencai/favorites": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "DELETE /api/wencai/favorites/{fid}": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "GET /api/wencai/subscriptions": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "POST /api/wencai/subscriptions": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "PUT /api/wencai/subscriptions/{sid}": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "DELETE /api/wencai/subscriptions/{sid}": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "GET /api/wencai/subscriptions/{sid}": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "POST /api/wencai/subscriptions/{sid}/run": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "GET /api/wencai/subscriptions/{sid}/runs/{rid}": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "离线契约测试：参数归一化/校验文案、Python 同源 Redis cache key 向量、半远离零统计、代码提取、hexin-v 固定向量、axum mock 上游 get-robot-data/getDataList 全流程；真实 Cookie 上游验收记 Q-017",
+    "note": "离线契约测试通过；真实 upstream 交互需 WENCAI_COOKIE（见 NEEDS_CONFIRMATION Q-017）"
   },
   "GET /api/hot-rank/heat-list": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
+    "note": "离线契约测试通过；真实上游可达性见 Q-023"
   },
   "GET /api/hot-rank/heat-proxy/{subpath}": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
+    "note": "离线契约测试通过；真实上游可达性见 Q-023"
   },
   "POST /api/hot-rank/heat-proxy/{subpath}": {
-    "status": "IMPLEMENTED",
-    "test": "已实现并编译通过；上游/完整契约测试待补",
-    "note": "由当前 Python 源新增同步"
+    "status": "VERIFIED",
+    "test": "单测：白名单/路径转义/单遍改写/charset/HEAD/404/405/413/502；离线 axum mock 上游转发与失败页面契约",
+    "note": "离线契约测试通过；真实上游可达性见 Q-023"
   }
 }

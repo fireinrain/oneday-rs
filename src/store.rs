@@ -596,8 +596,12 @@ pub async fn fetch_kline_tx_rows(
         start.format("%Y-%m-%d"),
         end.format("%Y-%m-%d")
     );
+    let tx_url = std::env::var("TENCENT_KLINE_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get".to_string());
     let v: Value = http
-        .get("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get")
+        .get(&tx_url)
         .query(&[("param", param)])
         .timeout(std::time::Duration::from_secs(15))
         .send()
@@ -1194,4 +1198,46 @@ pub async fn get_kline_series_many_adjust(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tx_fixture_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fetch_kline_tx_rows_offline_fixture() {
+        use axum::{routing::get, Json, Router};
+        let app = Router::new().route(
+            "/fqkline",
+            get(|| async {
+                Json(json!({"data": {"sh600000": {"day": [
+                    ["2025-01-02", "10.00", "10.50", "10.60", "9.90", "12345"],
+                    ["2025-01-03", "10.50", "10.80", "10.90", "10.40", "23456"]
+                ]}}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        std::env::set_var("TENCENT_KLINE_URL", format!("http://{addr}/fqkline"));
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let rows = fetch_kline_tx_rows(
+            &http,
+            "600000",
+            chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
+            chrono::NaiveDate::from_ymd_opt(2025, 1, 4).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].get("date").and_then(Value::as_str),
+            Some("20250102")
+        );
+        assert_eq!(rows[0].get("close").and_then(Value::as_f64), Some(10.5));
+        assert_eq!(rows[1].get("high").and_then(Value::as_f64), Some(10.9));
+        server.abort();
+    }
 }
