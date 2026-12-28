@@ -137,6 +137,7 @@ pub async fn get_positions(state: &AppState, pid: i64) -> AppResult<Vec<RowMap>>
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn upsert_position(
     state: &AppState,
     pid: i64,
@@ -145,6 +146,7 @@ pub async fn upsert_position(
     kind: &str,
     shares: i64,
     avg_cost: f64,
+    frac_shares: f64,
 ) -> AppResult<()> {
     let mut row = RowMap::new();
     row.insert("portfolio_id".into(), pid.into());
@@ -153,6 +155,7 @@ pub async fn upsert_position(
     row.insert("kind".into(), kind.into());
     row.insert("shares".into(), shares.into());
     row.insert("avg_cost".into(), avg_cost.into());
+    row.insert("frac_shares".into(), frac_shares.into());
     db::upsert_row(
         &state.db,
         "portfolio_position",

@@ -6,10 +6,12 @@ import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import { usePalette } from '../theme'
 import { useLatest } from '../composables/useLatest'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 
 const loading = ref(false)
 const err = ref('')
 const saving = ref(false)
+const wl = useWatchlistToggle()
 const list = ref<PortfolioListItem[]>([])
 const curId = ref<number | null>(null)
 const detailReq = useLatest()
@@ -93,7 +95,7 @@ async function loadDetail(id: number) {
     detail.value = d
     drawerOpen.value = true
   } catch (e: any) {
-    if (detailReq.isCurrent(ticket)) err.value = e?.response?.data?.detail || e.message
+    if (detailReq.isCurrent(ticket)) err.value = e?.message
   } finally {
     if (detailReq.isCurrent(ticket)) loading.value = false
   }
@@ -125,7 +127,7 @@ async function create() {
     detail.value = d
     drawerOpen.value = true
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     saving.value = false
   }
@@ -143,7 +145,7 @@ async function del(id: number) {
     confirmingDelete.value = null
     await loadList()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -175,7 +177,7 @@ async function saveRename() {
     if (detail.value) detail.value.portfolio.name = name
     cancelRename()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     renameSaving.value = false
   }
@@ -205,7 +207,7 @@ async function doTrade() {
     clearTradeForm()
     await loadList()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     saving.value = false
   }
@@ -225,7 +227,7 @@ async function doSell(pos: PortfolioPosition) {
     sellShares.value = ''
     await loadList()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     saving.value = false
   }
@@ -240,7 +242,7 @@ async function refresh() {
     detail.value = await api.portfolioRefresh(id)
     await loadList()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }
@@ -454,7 +456,7 @@ const pageNumbers = computed(() => {
     </div>
 
     <!-- 错误提示 -->
-    <div v-if="err" class="panel mb16" style="border-color: #f85149">
+    <div v-if="err.trim()" class="panel mb16" style="border-color: #f85149">
       <span class="up">错误：</span>{{ err }}
     </div>
 
@@ -740,7 +742,7 @@ const pageNumbers = computed(() => {
                       <td><a class="code-link" href="#" @click.prevent="showKline(pos.code, pos.name || '')">{{ pos.code }}</a></td>
                       <td><a class="accent" style="cursor: pointer" @click.stop="emChart = { code: pos.code, name: pos.name || '' }">{{ pos.name || '-' }}</a></td>
                       <td><span class="pill">{{ pos.kind === 'fund' ? '基金' : '股票' }}</span></td>
-                      <td>{{ pos.shares.toLocaleString() }}</td>
+                      <td :title="pos.frac_shares ? `含红利再投小数份额 ${pos.frac_shares}，有效份额 ${pos.effective_shares}` : ''">{{ (pos.frac_shares ? (pos.effective_shares ?? pos.shares).toFixed(2) : pos.shares).toLocaleString() }}</td>
                       <td>{{ pos.avg_cost.toFixed(3) }}</td>
                       <td>
                         {{ pos.last_price.toFixed(3) }}
@@ -759,6 +761,13 @@ const pageNumbers = computed(() => {
                             <input v-model="sellShares" class="mini-input" />
                             <button :disabled="saving" @click="doSell(pos)">确认</button>
                           </template>
+                          <button
+                            class="ghost wl-mini"
+                            :class="{ on: wl.isAdded(pos.code) }"
+                            :disabled="wl.isPending(pos.code)"
+                            :title="wl.isAdded(pos.code) ? '再点一次移出自选' : '加入自选观察'"
+                            @click.stop="wl.toggle(pos.code, pos.name || '')"
+                          >{{ wl.labelFor(pos.code) }}</button>
                         </div>
                       </td>
                     </tr>
@@ -848,6 +857,20 @@ const pageNumbers = computed(() => {
 }
 .sell-btn:hover {
   background: #ff6a61;
+}
+.wl-mini {
+  font-size: 11px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.wl-mini:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.wl-mini.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
 }
 .ghost.active {
   background: var(--primary);

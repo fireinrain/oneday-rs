@@ -1,4 +1,5 @@
 //! 全网热榜接口：三平台实时榜单 + 快照回溯 + 名次演化；并承载指数行情与市场情绪指数。
+pub mod heat;
 pub mod indices;
 pub mod rank;
 pub mod sentiment;
@@ -31,6 +32,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/hot-rank/history", get(history))
         .route("/api/hot-rank/trend", get(trend))
         .route("/api/hot-rank/evolution", get(evolution))
+        .merge(heat::router())
         .merge(indices::router())
         .merge(sentiment::router())
 }

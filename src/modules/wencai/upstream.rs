@@ -1,0 +1,763 @@
+//! 问财上游客户端（对齐 pywencai 0.13.1 的取数/分页协议）。
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Map, Value};
+
+#[derive(Debug)]
+pub struct UpstreamError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl UpstreamError {
+    fn new(status: u16, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+}
+
+pub struct UpstreamData {
+    pub total: Option<i64>,
+    pub column_meta: BTreeMap<String, Value>,
+    pub column_order: Vec<String>,
+    pub rows: Vec<Map<String, Value>>,
+}
+
+const ROBOT_URL: &str = "https://www.iwencai.com/unifiedwap/unified-wap/v2/result/get-robot-data";
+const DATALIST_URL: &str = "https://www.iwencai.com/gateway/urp/v7/landing/getDataList";
+const WARMUP_URL: &str = "https://www.iwencai.com/screener";
+const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+const ADD_INFO: &str =
+    r#"{"urp":{"scene":1,"company":1,"business":1},"contentType":"json","searchInfo":true}"#;
+const LOG_INFO: &str = r#"{"input_type":"click"}"#;
+
+fn env_str(k: &str, default: &str) -> String {
+    std::env::var(k)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+fn timeout_sec() -> u64 {
+    env_str("WENCAI_TIMEOUT_SEC", "25")
+        .parse()
+        .unwrap_or(25)
+        .max(1)
+}
+
+fn max_retries() -> i64 {
+    env_str("WENCAI_MAX_RETRIES", "1")
+        .parse::<i64>()
+        .unwrap_or(1)
+        .max(0)
+}
+
+struct Throttle {
+    last: Option<Instant>,
+}
+static THROTTLE: OnceLock<Mutex<Throttle>> = OnceLock::new();
+
+async fn throttle() {
+    let ms: i64 = env_str("WENCAI_MIN_INTERVAL_MS", "500")
+        .parse()
+        .unwrap_or(500)
+        .max(0);
+    let interval = Duration::from_millis(ms as u64);
+    let wait = {
+        let m = THROTTLE.get_or_init(|| Mutex::new(Throttle { last: None }));
+        let g = m.lock().unwrap();
+        g.last.and_then(|t| interval.checked_sub(t.elapsed()))
+    };
+    if let Some(w) = wait {
+        tokio::time::sleep(w).await;
+    }
+    let m = THROTTLE.get_or_init(|| Mutex::new(Throttle { last: None }));
+    m.lock().unwrap().last = Some(Instant::now());
+}
+
+struct Session {
+    cookie: String,
+    warmed: Instant,
+    other_uid: String,
+    server_time: i64,
+}
+static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
+static PROXY_CLIENT: OnceLock<Mutex<Option<(String, reqwest::Client)>>> = OnceLock::new();
+
+fn http_client() -> Result<reqwest::Client, String> {
+    let proxy = env_str("WENCAI_PROXY_URL", "");
+    if proxy.is_empty() {
+        return reqwest::Client::builder()
+            .timeout(Duration::from_secs(timeout_sec()))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("问财查询失败，请稍后重试：{e}"));
+    }
+    let m = PROXY_CLIENT.get_or_init(|| Mutex::new(None));
+    let mut g = m.lock().unwrap();
+    if let Some((p, c)) = g.as_ref() {
+        if p == &proxy {
+            return Ok(c.clone());
+        }
+    }
+    let c = reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_sec()))
+        .proxy(reqwest::Proxy::all(&proxy).map_err(|e| format!("代理配置无效：{e}"))?)
+        .build()
+        .map_err(|e| format!("问财查询失败，请稍后重试：{e}"))?;
+    *g = Some((proxy, c.clone()));
+    Ok(c)
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+async fn ensure_session(client: &reqwest::Client) -> Result<(String, String, i64), String> {
+    let cookie_cfg = env_str("WENCAI_COOKIE", "");
+    {
+        let m = SESSION.get_or_init(|| Mutex::new(None));
+        let g = m.lock().unwrap();
+        if let Some(s) = g.as_ref() {
+            if s.cookie == cookie_cfg && s.warmed.elapsed() < Duration::from_secs(600) {
+                return Ok((s.other_uid.clone(), cookie_cfg, s.server_time));
+            }
+        }
+    }
+    let mut other_uid = String::new();
+    let mut server_time = now_unix();
+    if let Ok(resp) = client
+        .get(WARMUP_URL)
+        .header("User-Agent", UA)
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
+        .header("Accept-Language", "zh-CN,zh;q=0.9")
+        .send()
+        .await
+    {
+        let headers = resp.headers().clone();
+        if let Some(scs) = headers.get("set-cookie") {
+            for v in scs.to_str().unwrap_or("").split(',') {
+                if let Some(idx) = v.find("other_uid=") {
+                    let rest = &v[idx + 10..];
+                    let val = rest.split(';').next().unwrap_or("").trim();
+                    if !val.is_empty() {
+                        other_uid = val.to_string();
+                    }
+                }
+            }
+        }
+        let text = resp.text().await.unwrap_or_default();
+        let re_time = regex::Regex::new(r"TOKEN_SERVER_TIME\s*=\s*([\d.]+)").ok();
+        if let Some(c) = re_time.and_then(|r| r.captures(&text)) {
+            if let Some(m) = c.get(1) {
+                if let Ok(f) = m.as_str().parse::<f64>() {
+                    server_time = f as i64;
+                }
+            }
+        }
+        let re_uid = regex::Regex::new(r#"other_uid=([^;"'\s]+)"#).ok();
+        if let Some(c) = re_uid.and_then(|r| r.captures(&text)) {
+            if let Some(m) = c.get(1) {
+                other_uid = m.as_str().to_string();
+            }
+        }
+    }
+    if other_uid.is_empty() {
+        other_uid = format!("Ths_iwencai_Xuangu_{}", uuid_like());
+    }
+    let m = SESSION.get_or_init(|| Mutex::new(None));
+    *m.lock().unwrap() = Some(Session {
+        cookie: cookie_cfg.clone(),
+        warmed: Instant::now(),
+        other_uid: other_uid.clone(),
+        server_time,
+    });
+    Ok((other_uid, cookie_cfg, server_time))
+}
+
+fn uuid_like() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:032x}", n)
+}
+
+fn djb_hash(s: &str) -> u32 {
+    let mut h: u32 = 5381;
+    for b in s.bytes() {
+        h = h.wrapping_mul(33).wrapping_add(b as u32);
+    }
+    h
+}
+
+fn base64_custom(data: &[u8]) -> String {
+    const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    let mut i = 0;
+    while i < data.len() {
+        let b0 = data[i] as u32;
+        let b1 = if i + 1 < data.len() {
+            data[i + 1] as u32
+        } else {
+            0
+        };
+        let b2 = if i + 2 < data.len() {
+            data[i + 2] as u32
+        } else {
+            0
+        };
+        out.push(ALPHA[(b0 >> 2) as usize] as char);
+        if i + 1 < data.len() {
+            out.push(ALPHA[(((b0 & 3) << 4) | (b1 >> 4)) as usize] as char);
+        }
+        if i + 2 < data.len() {
+            out.push(ALPHA[(((b1 & 15) << 2) | (b2 >> 6)) as usize] as char);
+        } else if i + 1 < data.len() {
+            out.push(ALPHA[((b1 & 15) << 2) as usize] as char);
+        }
+        if i + 2 < data.len() {
+            out.push(ALPHA[(b2 & 63) as usize] as char);
+        }
+        i += 3;
+    }
+    out
+}
+
+/// 生成 hexin-v 指纹 token（对齐 pywencai hexin.py）。
+fn make_token(server_time: i64) -> String {
+    let widths: [u32; 18] = [4, 4, 4, 4, 1, 1, 1, 3, 2, 2, 2, 2, 2, 2, 2, 4, 2, 1];
+    let mut now_nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    // 伪随机 32 位：从时间与地址熵派生（无 unsafe，简单混合）
+    let mut rnd = (now_nanos as u32) ^ (now_nanos >> 32) as u32 ^ 0x9e3779b9;
+    rnd ^= rnd << 13;
+    rnd ^= rnd >> 17;
+    rnd ^= rnd << 5;
+    now_nanos ^= now_nanos << 7;
+    let fields: [u64; 18] = [
+        rnd as u64,
+        server_time as u64,
+        now_nanos / 1_000_000_000,
+        djb_hash(UA) as u64,
+        1,
+        10,
+        5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+    ];
+    let mut raw: Vec<u8> = Vec::new();
+    for (v, w) in fields.iter().zip(widths.iter()) {
+        let val = *v;
+        let w = *w;
+        let bytes_w = 4usize;
+        let be = (val as u32).to_be_bytes();
+        // 取低 w 字节的大端表示
+        for j in 0..w as usize {
+            raw.push(be[bytes_w - w as usize + j]);
+        }
+    }
+    let mut u: u64 = 0;
+    for (i, b) in raw.iter().enumerate() {
+        let n = *b as u64 ^ ((i as u64) & 0xff);
+        u = ((u << 5).wrapping_sub(u)).wrapping_add(n) & 0xffffffff;
+    }
+    let cs = (u & 0xff) as u32;
+    let mut outp: Vec<u8> = vec![3, cs as u8];
+    let mut c: u32 = cs;
+    for b in &raw {
+        let v = (*b as u32) ^ (c & 0xff);
+        outp.push((v & 0xff) as u8);
+        c = (131u32.wrapping_mul(c)).wrapping_neg();
+    }
+    base64_custom(&outp)
+}
+
+fn find_components(v: &Value, out: &mut Vec<Value>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(arr) = m.get("components").and_then(Value::as_array) {
+                out.extend(arr.iter().cloned());
+            }
+            for val in m.values() {
+                find_components(val, out);
+            }
+        }
+        Value::Array(a) => {
+            for val in a {
+                find_components(val, out);
+            }
+        }
+        Value::String(s) if (s.starts_with('{') || s.starts_with('[')) && s.len() < 5_000_000 => {
+            if let Ok(parsed) = serde_json::from_str::<Value>(s) {
+                find_components(&parsed, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn walk_status(v: &Value, out: &mut Vec<(Option<i64>, Option<String>)>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(sc) = m.get("status_code") {
+                let code = sc
+                    .as_i64()
+                    .or_else(|| sc.as_str().and_then(|x| x.parse().ok()));
+                let msg = m
+                    .get("status_msg")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if code.is_some() {
+                    out.push((code, msg));
+                }
+            }
+            for val in m.values() {
+                walk_status(val, out);
+            }
+        }
+        Value::Array(a) => {
+            for val in a {
+                walk_status(val, out);
+            }
+        }
+        Value::String(s) if (s.starts_with('{') || s.starts_with('[')) && s.len() < 5_000_000 => {
+            if let Ok(parsed) = serde_json::from_str::<Value>(s) {
+                walk_status(&parsed, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn any_datas(v: &Value) -> Option<Vec<Value>> {
+    match v {
+        Value::Object(m) => {
+            if let Some(arr) = m.get("datas").and_then(Value::as_array) {
+                return Some(arr.clone());
+            }
+            for val in m.values() {
+                if let Some(x) = any_datas(val) {
+                    return Some(x);
+                }
+            }
+            None
+        }
+        Value::Array(a) => {
+            for val in a {
+                if let Some(x) = any_datas(val) {
+                    return Some(x);
+                }
+            }
+            None
+        }
+        Value::String(s) => {
+            if (s.starts_with('{') || s.starts_with('[')) && s.len() < 5_000_000 {
+                if let Ok(parsed) = serde_json::from_str::<Value>(s) {
+                    return any_datas(&parsed);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn map_http(code: u16, text: &str) -> UpstreamError {
+    if code == 403 || text.contains("风控") {
+        return upstream_error(resp_status(403), text);
+    }
+    let low = text.to_lowercase();
+    if low.contains("403") || low.contains("风控") || low.contains("anti") {
+        return UpstreamError::new(429, "问财拒绝了本次请求（触发访问限制），请稍后重试；如已配置 WENCAI_COOKIE 请确认 Cookie 仍然有效");
+    }
+    UpstreamError::new(502, "问财接口暂时不可用（HTTP 403），请稍后重试")
+}
+
+fn resp_status(_c: u16) -> u16 {
+    429
+}
+
+fn upstream_error(code: u16, _raw: &str) -> UpstreamError {
+    let msg = if code == 403 {
+        "问财拒绝了本次请求（触发访问限制），请稍后重试；如已配置 WENCAI_COOKIE 请确认 Cookie 仍然有效"
+    } else {
+        "问财查询失败，请稍后重试"
+    };
+    UpstreamError::new(429, msg)
+}
+
+pub fn map_error_text(text: &str) -> UpstreamError {
+    let low = text.to_lowercase();
+    if text.contains("没有解析到组件") || text.contains("未解析到组件") {
+        return UpstreamError::new(
+            502,
+            "问财没有返回可识别的结果，可能问句无法解析或接口已变化",
+        );
+    }
+    if low.contains("403") || text.contains("风控") || low.contains("anti") {
+        return UpstreamError::new(429, "问财拒绝了本次请求（触发访问限制），请稍后重试；如已配置 WENCAI_COOKIE 请确认 Cookie 仍然有效");
+    }
+    if low.contains("401") || text.contains("要求登录") {
+        return UpstreamError::new(
+            429,
+            "问财要求登录或拒绝了请求，请在服务端配置有效的 WENCAI_COOKIE 后重试",
+        );
+    }
+    if low.contains("429") {
+        return UpstreamError::new(429, "问财访问过于频繁，请稍后再试");
+    }
+    if text.contains("status_code=")
+        || text.contains("无法识别")
+        || text.contains("问财接口返回错误")
+    {
+        let cut: String = text.chars().take(120).collect();
+        return UpstreamError::new(422, format!("问财无法处理该问句：{cut}"));
+    }
+    if let Ok(re) = regex::Regex::new(r"HTTP\s+(\d{3})") {
+        if let Some(c) = re.captures(text) {
+            return UpstreamError::new(
+                502,
+                format!("问财接口暂时不可用（HTTP {}），请稍后重试", &c[1]),
+            );
+        }
+    }
+    UpstreamError::new(502, "问财查询失败，请稍后重试")
+}
+
+pub async fn query_upstream(
+    question: &str,
+    query_type: &str,
+    page: i64,
+    per_page: i64,
+    sort_key: &str,
+    sort_order: &str,
+) -> Result<UpstreamData, UpstreamError> {
+    throttle().await;
+    let client = http_client().map_err(|e| map_error_text(&e))?;
+    let (rsh, cookie, server_time) = match ensure_session(&client).await {
+        Ok(x) => x,
+        Err(e) => return Err(map_error_text(&e)),
+    };
+    let token = make_token(server_time);
+    let referer = format!(
+        "https://www.iwencai.com/screener/result?w={}&querytype=stock&sign={}",
+        url::form_urlencoded::byte_serialize(question.as_bytes()).collect::<String>(),
+        now_unix() * 1000
+    );
+    let full_cookie = if cookie.is_empty() {
+        format!("v={token}")
+    } else {
+        format!("{cookie}; v={token}")
+    };
+    let retries = max_retries().max(0) + 1;
+
+    let mut robot_json: Option<Value> = None;
+    for _ in 0..retries {
+        let form = vec![
+            ("source", "Ths_iwencai_Xuangu"),
+            ("version", "2.0"),
+            ("query_area", ""),
+            ("block_list", ""),
+            ("add_info", ADD_INFO),
+            ("question", question),
+            ("perpage", "10"),
+            ("page", "1"),
+            ("secondary_intent", query_type),
+            ("log_info", LOG_INFO),
+            ("rsh", rsh.as_str()),
+        ];
+        let resp = client
+            .post(ROBOT_URL)
+            .header("User-Agent", UA)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Origin", "https://www.iwencai.com")
+            .header("Referer", &referer)
+            .header("hexin-v", &token)
+            .header("Cookie", &full_cookie)
+            .form(&form)
+            .send()
+            .await;
+        let resp = match resp {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let code = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        if code == 403 {
+            return Err(map_http(403, &text));
+        }
+        if code != 200 {
+            continue;
+        }
+        match serde_json::from_str::<Value>(&text) {
+            Ok(v) => {
+                robot_json = Some(v);
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    let Some(robot) = robot_json else {
+        return Err(UpstreamError::new(
+            502,
+            "问财查询失败，请稍后重试；如频繁失败可检查 WENCAI_COOKIE 或代理配置",
+        ));
+    };
+    let mut statuses = Vec::new();
+    walk_status(&robot, &mut statuses);
+    if let Some((Some(c), msg)) = statuses.first() {
+        if *c != 0 {
+            return Err(map_error_text(&format!(
+                "问财接口返回错误 status_code={c}: {}",
+                msg.as_deref().unwrap_or("")
+            )));
+        }
+    }
+    let mut comps = Vec::new();
+    find_components(&robot, &mut comps);
+    let table = comps
+        .iter()
+        .find(|c| c.get("show_type").and_then(Value::as_str) == Some("xuangu_tableV1"))
+        .or_else(|| comps.first());
+    let Some(comp) = table else {
+        return Err(UpstreamError::new(
+            502,
+            "问财没有返回可识别的结果，可能问句无法解析或接口已变化",
+        ));
+    };
+    let extra = comp.pointer("/data/meta/extra");
+    let total = extra.and_then(|e| e.get("row_count")).and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    });
+    let mut column_meta = BTreeMap::new();
+    if let Some(cols) = comp.pointer("/data/columns").and_then(Value::as_array) {
+        for c in cols {
+            if let Some(k) = c
+                .get("key")
+                .and_then(Value::as_str)
+                .filter(|k| !k.is_empty())
+            {
+                column_meta.insert(k.to_string(), c.clone());
+            }
+        }
+    }
+    let condition = extra
+        .and_then(|e| e.get("condition"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let comp_id = comp.get("cid").cloned().unwrap_or(Value::Null);
+    let uuid = comp.get("puuid").cloned().unwrap_or(Value::Null);
+    let footer_url = comp
+        .pointer("/config/other_info/footer_info/url")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut params: Vec<(String, String)> = Vec::new();
+    if let Some(q) = footer_url.split_once('?').map(|x| x.1) {
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let dk = url::form_urlencoded::parse(k.as_bytes())
+                    .map(|(a, _)| a.to_string())
+                    .collect::<String>();
+                let dv = url::form_urlencoded::parse(v.as_bytes())
+                    .map(|(a, _)| a.to_string())
+                    .collect::<String>();
+                params.push((dk, dv));
+            }
+        }
+    }
+
+    // 分页取数
+    let mut form: Vec<(String, String)> = params;
+    let put = |f: &mut Vec<(String, String)>, k: &str, v: String| {
+        if let Some(e) = f.iter_mut().find(|(x, _)| x == k) {
+            e.1 = v;
+        } else {
+            f.push((k.to_string(), v));
+        }
+    };
+    put(&mut form, "perpage", per_page.clamp(1, 100).to_string());
+    put(&mut form, "page", page.max(1).to_string());
+    put(&mut form, "query_type", query_type.to_string());
+    put(&mut form, "source", "Ths_iwencai_Xuangu".into());
+    put(&mut form, "version", "2.0".into());
+    put(&mut form, "add_info", ADD_INFO.into());
+    put(&mut form, "log_info", LOG_INFO.into());
+    put(&mut form, "secondary_intent", query_type.to_string());
+    put(&mut form, "question", question.to_string());
+    put(&mut form, "rsh", rsh.clone());
+    if !condition.is_null() {
+        put(
+            &mut form,
+            "condition",
+            condition
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| condition.to_string()),
+        );
+    }
+    if let Some(s) = comp_id.as_str() {
+        put(&mut form, "comp_id", s.to_string());
+    }
+    if let Some(s) = uuid.as_str() {
+        put(&mut form, "uuid", s.to_string());
+    }
+    if !sort_key.is_empty() {
+        put(&mut form, "urp_sort_index", sort_key.to_string());
+        put(&mut form, "urp_sort_way", sort_order.to_string());
+    }
+
+    let mut data_json: Option<Value> = None;
+    for _ in 0..retries {
+        let resp = client
+            .post(DATALIST_URL)
+            .header("User-Agent", UA)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Origin", "https://www.iwencai.com")
+            .header("Referer", &referer)
+            .header("hexin-v", &token)
+            .header("Cookie", &full_cookie)
+            .form(&form)
+            .send()
+            .await;
+        let resp = match resp {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let code = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        if code == 403 {
+            return Err(map_http(403, &text));
+        }
+        if code != 200 {
+            continue;
+        }
+        match serde_json::from_str::<Value>(&text) {
+            Ok(v) => {
+                let mut st = Vec::new();
+                walk_status(&v, &mut st);
+                if let Some((Some(c), msg)) = st.first() {
+                    if *c != 0 {
+                        return Err(UpstreamError::new(
+                            422,
+                            format!(
+                                "问财无法处理该问句：分页接口返回错误 status_code={c}: {}",
+                                msg.as_deref().unwrap_or("")
+                            ),
+                        ));
+                    }
+                }
+                data_json = Some(v);
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    let Some(dj) = data_json else {
+        return Err(UpstreamError::new(
+            502,
+            "问财查询失败，请稍后重试；如频繁失败可检查 WENCAI_COOKIE 或代理配置",
+        ));
+    };
+    let rows_raw = any_datas(&dj).unwrap_or_default();
+    let mut column_order: Vec<String> = Vec::new();
+    let mut rows: Vec<Map<String, Value>> = Vec::new();
+    for r in rows_raw {
+        if let Value::Object(m) = r {
+            for k in m.keys() {
+                if !column_order.contains(k) {
+                    column_order.push(k.clone());
+                }
+            }
+            rows.push(m);
+        }
+    }
+    // 本地排序
+    if !sort_key.is_empty() && !column_order.is_empty() {
+        let matched = if column_order.iter().any(|c| c == sort_key) {
+            Some(sort_key.to_string())
+        } else {
+            column_order
+                .iter()
+                .find(|c| c.starts_with(sort_key))
+                .cloned()
+        };
+        if let Some(col) = matched {
+            let asc = !matches!(sort_order, "desc" | "descend" | "false" | "0");
+            rows.sort_by(|a, b| {
+                let av = a.get(&col);
+                let bv = b.get(&col);
+                let an = av.and_then(num_of);
+                let bn = bv.and_then(num_of);
+                let ord = match (an, bn) {
+                    (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => text_of(av).cmp(&text_of(bv)),
+                };
+                if asc {
+                    ord
+                } else {
+                    ord.reverse()
+                }
+            });
+        }
+    }
+    Ok(UpstreamData {
+        total,
+        column_meta,
+        column_order,
+        rows,
+    })
+}
+
+fn num_of(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s
+            .trim()
+            .trim_end_matches('%')
+            .replace(',', "")
+            .parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite()),
+        _ => None,
+    }
+}
+
+fn text_of(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::Null) | None => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(x) => x.to_string(),
+    }
+}
+
+pub fn json_body<T: serde::Serialize>(v: &T) -> Value {
+    json!(v)
+}

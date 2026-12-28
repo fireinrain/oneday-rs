@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, type EmotionPoint, type IndicesMinute, type Overview } from '../api'
 import EChart from '../components/EChart.vue'
@@ -9,6 +9,9 @@ import TradeDatePicker from '../components/TradeDatePicker.vue'
 import { usePalette } from '../theme'
 import { usePoll } from '../composables/usePoll'
 import { useLatest } from '../composables/useLatest'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
+import { marketTrendAlert, trendNoteOf, clearTrendNotes, type TrendPing } from '../alerts/localAlerts'
+import { curveSlope, slopeFalling } from '../alerts/slope'
 
 const route = useRoute()
 
@@ -39,10 +42,49 @@ async function loadIndices() {
   try {
     indMinute.value = await api.indicesMinute()
     indErr.value = ''
+    checkIndexTrend()
   } catch (e: any) {
-    indErr.value = e?.response?.data?.detail || e.message
+    indErr.value = e?.message
   }
 }
+
+// ---------------------------------------------------------------- 指数分时报警
+// 三大指数的分时涨跌幅「最新一段」明显下坡 → 文字 + 语音提醒「指数分时走弱」。
+// 与资金走势报警共用斜率算法（adds/slope.ts 尾部 6 点回归 + 噪声校验），
+// 但文案前缀与开关独立，用户能明确分辨是哪一路在报警。
+function checkIndexTrend() {
+  if (indMinute.value?.market_status !== 'open') return
+  const items = indMinute.value?.items || []
+  const pings: TrendPing[] = []
+  for (const it of items) {
+    const rows = it.rows || []
+    if (rows.length < 4) continue
+    const times = rows.map((r) => r.t)
+    const vals = rows.map((r) => r.pct)
+    const s = curveSlope(vals, times, { window: 5 })
+    if (slopeFalling(s)) {
+      pings.push({
+        key: `index:${it.code}`,
+        name: it.name,
+        falling: true,
+        strength: 0,
+        value: s.last,
+        detail: `近 ${s.n} 分钟回落 ${s.delta >= 0 ? '+' : ''}${s.delta.toFixed(2)}%`,
+      })
+    } else {
+      pings.push({ key: `index:${it.code}`, name: it.name, falling: false, strength: 0, value: s.last, detail: '' })
+    }
+  }
+  marketTrendAlert('index', pings)
+}
+
+const indexTrendNote = computed(() => trendNoteOf('index'))
+
+onBeforeUnmount(() => {
+  // 离开复盘页就把指数分时的提示条撤掉，免得下次进来还挂着上一次的下坡提醒
+  const keys = (indMinute.value?.items || []).map((it) => `index:${it.code}`)
+  clearTrendNotes(keys)
+})
 
 // 页面隐藏时停轮询，恢复可见时立刻补一次（见 composables/usePoll.ts）。
 // 指数 10s 一次最费电，后台标签页里跑纯属浪费。
@@ -144,7 +186,7 @@ async function loadAll() {
     if (!overviewReq.isCurrent(ticket)) return
     emotion.value = em
   } catch (e: any) {
-    if (overviewReq.isCurrent(ticket)) err.value = e?.response?.data?.detail || e.message
+    if (overviewReq.isCurrent(ticket)) err.value = e?.message
   } finally {
     if (overviewReq.isCurrent(ticket)) loading.value = false
   }
@@ -162,7 +204,7 @@ async function loadDate() {
     if (!overviewReq.isCurrent(ticket)) return
     overview.value = r
   } catch (e: any) {
-    if (overviewReq.isCurrent(ticket)) err.value = e?.response?.data?.detail || e.message
+    if (overviewReq.isCurrent(ticket)) err.value = e?.message
   } finally {
     if (overviewReq.isCurrent(ticket)) loading.value = false
   }
@@ -377,6 +419,9 @@ const fmtAmt = (v: number | null) =>
 const fmtSeal = (t: string | null) =>
   t && t.length >= 4 ? `${t.slice(0, 2)}:${t.slice(2, 4)}` : '-'
 
+// 自选切换（+自选 / 已自选）走共享 composable，状态跨页面一致。
+const wl = useWatchlistToggle()
+
 type SortKey = 'consecutive' | 'break_count' | 'first_seal' | 'turnover' | 'amount' | 'seal_amt'
 const sortKey = ref<SortKey | ''>('')
 const sortDir = ref<'asc' | 'desc'>('desc')
@@ -449,7 +494,7 @@ const sortedLimitUp = computed(() => {
       </div>
     </div>
 
-    <div v-if="err" class="panel mb16" style="border-color: #f85149">
+    <div v-if="err.trim()" class="panel mb16" style="border-color: #f85149">
       <span class="up">加载失败：</span>{{ err }} —— 请先到「数据」页抓取行情数据。
     </div>
 
@@ -563,6 +608,7 @@ const sortedLimitUp = computed(() => {
                   <th class="sortable" @click="toggleSort('seal_amt')">封单{{ sortArrow('seal_amt') }}</th>
                   <th>行业</th>
                   <th>涨停原因</th>
+                  <th>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -581,6 +627,15 @@ const sortedLimitUp = computed(() => {
                   <td>{{ fmtAmt(s.seal_amt) }}</td>
                   <td class="muted">{{ s.industry }}</td>
                   <td class="muted" :title="s.up_reason || ''" style="max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ s.up_reason || '-' }}</td>
+                  <td>
+                    <button
+                      class="ghost wl-mini"
+                      :class="{ on: wl.isAdded(s.code) }"
+                      :disabled="wl.isPending(s.code)"
+                      :title="wl.isAdded(s.code) ? '再点一次移出自选' : '加入自选观察'"
+                      @click.stop="wl.toggle(s.code, s.name)"
+                    >{{ wl.labelFor(s.code) }}</button>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -595,7 +650,7 @@ const sortedLimitUp = computed(() => {
             <table>
               <thead>
                 <tr>
-                  <th>代码</th><th>名称</th><th>涨跌幅</th><th>炸板次数</th><th>振幅%</th><th>换手%</th><th>成交额</th><th>行业</th>
+                  <th>代码</th><th>名称</th><th>涨跌幅</th><th>炸板次数</th><th>振幅%</th><th>换手%</th><th>成交额</th><th>行业</th><th>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -608,6 +663,15 @@ const sortedLimitUp = computed(() => {
                   <td>{{ s.turnover?.toFixed?.(1) }}</td>
                   <td>{{ fmtAmt(s.amount) }}</td>
                   <td class="muted">{{ s.industry }}</td>
+                  <td>
+                    <button
+                      class="ghost wl-mini"
+                      :class="{ on: wl.isAdded(s.code) }"
+                      :disabled="wl.isPending(s.code)"
+                      :title="wl.isAdded(s.code) ? '再点一次移出自选' : '加入自选观察'"
+                      @click.stop="wl.toggle(s.code, s.name)"
+                    >{{ wl.labelFor(s.code) }}</button>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -619,7 +683,7 @@ const sortedLimitUp = computed(() => {
             <table>
               <thead>
                 <tr>
-                  <th>代码</th><th>名称</th><th>涨跌幅</th><th>换手%</th><th>成交额</th><th>行业</th>
+                  <th>代码</th><th>名称</th><th>涨跌幅</th><th>换手%</th><th>成交额</th><th>行业</th><th>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -630,6 +694,15 @@ const sortedLimitUp = computed(() => {
                   <td>{{ s.turnover?.toFixed?.(1) }}</td>
                   <td>{{ fmtAmt(s.amount) }}</td>
                   <td class="muted">{{ s.industry }}</td>
+                  <td>
+                    <button
+                      class="ghost wl-mini"
+                      :class="{ on: wl.isAdded(s.code) }"
+                      :disabled="wl.isPending(s.code)"
+                      :title="wl.isAdded(s.code) ? '再点一次移出自选' : '加入自选观察'"
+                      @click.stop="wl.toggle(s.code, s.name)"
+                    >{{ wl.labelFor(s.code) }}</button>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -674,6 +747,22 @@ const sortedLimitUp = computed(() => {
 </template>
 
 <style scoped>
+/* 与竞价/曾涨停页的「加自选」按钮同款（ghost wl-mini），别在这里另起一套样式 */
+.wl-mini {
+  font-size: 11px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.wl-mini:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* 已在自选：按钮保持可点（再点即移除），只换配色提示当前状态 */
+.wl-mini.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
+}
 .ind-chips {
   display: flex;
   flex-wrap: wrap;

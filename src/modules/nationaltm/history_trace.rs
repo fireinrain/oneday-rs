@@ -232,7 +232,120 @@ pub fn calc_single_holder(
     (hist_cost, first_buy_date, total_shares, total_cost_amt)
 }
 
+/// 基于累计后复权因子的历史成本计算（对齐 Python 新版 `_calc_single_holder`）。
+pub fn calc_single_holder_adj(
+    holder_rows: &[RowMap],
+    market_rows: &[RowMap],
+    series: &crate::adjust::FactorSeries,
+) -> (f64, Option<String>, f64, f64) {
+    if market_rows.is_empty() {
+        return (0.0, None, 0.0, 0.0);
+    }
+    let mut basis_date = String::new();
+    for m in market_rows {
+        let td = str_(m, "trade_date");
+        if !td.is_empty() && td > basis_date.as_str() {
+            basis_date = td.to_string();
+        }
+    }
+    let mut f_basis = series.at(&basis_date);
+    if f_basis <= 0.0 {
+        f_basis = 1.0;
+    }
+    let mut market_map: Vec<(String, f64, f64)> = Vec::new();
+    for m in market_rows {
+        let td = str_(m, "trade_date").to_string();
+        let amt = to_f64(m.get("amount")).unwrap_or(0.0);
+        let vol = to_f64(m.get("volume")).unwrap_or(0.0);
+        if vol > 0.0 {
+            market_map.push((td, amt, vol));
+        }
+    }
+    let mut sorted: Vec<&RowMap> = holder_rows.iter().collect();
+    sorted.sort_by(|a, b| str_(a, "end_date").cmp(str_(b, "end_date")));
+    let mut shares_q = 0.0f64;
+    let mut total_cost_amt = 0.0f64;
+    let mut first_buy_date: Option<String> = None;
+    let mut last_hold_date: Option<String> = None;
+    let mut last_shares = 0.0f64;
+    for row in sorted {
+        let date_str = str_(row, "end_date").to_string();
+        let curr_shares = to_f64(row.get("hold_amount")).unwrap_or(0.0);
+        if let Some(lhd) = &last_hold_date {
+            if let (Ok(d1), Ok(d2)) = (
+                NaiveDate::parse_from_str(lhd, "%Y%m%d"),
+                NaiveDate::parse_from_str(&date_str, "%Y%m%d"),
+            ) {
+                if (d2 - d1).num_days() > 180 {
+                    first_buy_date = None;
+                    shares_q = 0.0;
+                    total_cost_amt = 0.0;
+                }
+            }
+        }
+        last_hold_date = Some(date_str.clone());
+        let mut f_date = series.at(&date_str);
+        if f_date <= 0.0 {
+            f_date = 1.0;
+        }
+        let curr_q = curr_shares * f_basis / f_date;
+        let diff_q = curr_q - shares_q;
+        if diff_q > 1e-9 {
+            if first_buy_date.is_none() {
+                first_buy_date = Some(date_str.clone());
+            }
+            let mut total_amt_q = 0.0f64;
+            let mut total_vol = 0.0f64;
+            if let Ok(end_dt) = NaiveDate::parse_from_str(&date_str, "%Y%m%d") {
+                let start_str = (end_dt - Duration::days(90)).format("%Y%m%d").to_string();
+                for (td, amt, vol) in &market_map {
+                    if td.as_str() >= start_str.as_str() && td.as_str() <= date_str.as_str() {
+                        let f_t = series.at(td);
+                        let scale = if f_basis != 0.0 { f_t / f_basis } else { 1.0 };
+                        total_amt_q += *amt * scale;
+                        total_vol += *vol;
+                    }
+                }
+            }
+            let vwap_q = if total_vol > 0.0 {
+                total_amt_q / (total_vol * 100.0)
+            } else {
+                0.0
+            };
+            total_cost_amt += diff_q * vwap_q * COST_DISCOUNT;
+            shares_q = curr_q;
+        } else if diff_q < -1e-9 && shares_q > 1e-9 {
+            let avg_cost = total_cost_amt / shares_q;
+            total_cost_amt += diff_q * avg_cost;
+            shares_q = (shares_q + diff_q).max(0.0);
+        } else {
+            shares_q = curr_q;
+        }
+        last_shares = curr_shares;
+    }
+    let hist_cost = if shares_q > 1e-9 {
+        total_cost_amt / shares_q
+    } else {
+        0.0
+    };
+    (hist_cost, first_buy_date, last_shares, total_cost_amt)
+}
+
+pub async fn needs_basis_upgrade(state: &AppState) -> bool {
+    match db::count(
+        &state.db,
+        "SELECT COUNT(*) FROM nt_history_cost WHERE basis_date IS NULL",
+        &[],
+    )
+    .await
+    {
+        Ok(n) => n > 0,
+        Err(_) => false,
+    }
+}
+
 /// upsert `nt_history_cost`（对齐 `_save_history_cost`）。
+#[allow(clippy::too_many_arguments)]
 pub async fn save_history_cost(
     state: &AppState,
     code: &str,
@@ -241,13 +354,14 @@ pub async fn save_history_cost(
     total_invest: f64,
     total_shares: f64,
     first_buy_date: &str,
+    basis_date: &str,
 ) -> AppResult<()> {
     let mut row = RowMap::new();
     row.insert("ts_code".into(), Value::from(code));
     row.insert("holder_name".into(), Value::from(holder_name));
     row.insert(
         "hist_cost".into(),
-        json!(super::engine::py_round(hist_cost, 2)),
+        json!(super::engine::py_round(hist_cost, 4)),
     );
     row.insert(
         "total_invest".into(),
@@ -258,6 +372,7 @@ pub async fn save_history_cost(
         json!(super::engine::py_round(total_shares, 2)),
     );
     row.insert("first_buy_date".into(), Value::from(first_buy_date));
+    row.insert("basis_date".into(), Value::from(basis_date));
     row.insert(
         "calc_date".into(),
         Value::from(
@@ -369,7 +484,7 @@ pub async fn run_history_trace(state: &AppState, mode: &str) -> AppResult<Value>
     } else {
         "SELECT DISTINCT s.ts_code, s.holder_name FROM nt_shareholders s \
          LEFT JOIN nt_history_cost h ON s.ts_code = h.ts_code AND s.holder_name = h.holder_name \
-         WHERE h.hist_cost IS NULL OR h.hist_cost = 0"
+         WHERE h.hist_cost IS NULL OR h.hist_cost = 0 OR h.basis_date IS NULL"
     };
     let rows = db::fetch_all(&state.db, sql, &[]).await?;
     if rows.is_empty() {
@@ -400,6 +515,25 @@ pub async fn run_history_trace(state: &AppState, mode: &str) -> AppResult<Value>
             tracing::warn!("考古: SKIP {code} 无日线数据");
             continue;
         }
+        let code6 = code.split('.').next().unwrap_or(code);
+        let series = match crate::store::load_factor_series(&state.db, &[code6.to_string()]).await {
+            Ok(mut m) => m.remove(code6).unwrap_or_default(),
+            Err(e) => {
+                tracing::warn!(
+                    "考古: {} 加载复权因子失败，按不复权处理 {}",
+                    code,
+                    e.message()
+                );
+                Default::default()
+            }
+        };
+        let basis_date = market_rows
+            .iter()
+            .filter_map(|m| m.get("trade_date").and_then(|v| v.as_str()))
+            .filter(|s| !s.is_empty())
+            .max()
+            .unwrap_or("")
+            .to_string();
         let api_rows = fetch_history_holders(state, &secucode).await;
         if api_rows.is_empty() {
             tracing::warn!("考古: SKIP {code} 无股东历史数据");
@@ -414,7 +548,7 @@ pub async fn run_history_trace(state: &AppState, mode: &str) -> AppResult<Value>
         for (holder_name, group) in group_by_holder(&matched) {
             let holder_rows: Vec<RowMap> = group.iter().map(api_row_to_rowmap).collect();
             let (hist_cost, first_date, t_shares, t_invest) =
-                calc_single_holder(&holder_rows, &market_rows);
+                calc_single_holder_adj(&holder_rows, &market_rows, &series);
             if let Some(fd) = first_date {
                 if hist_cost > 0.0 {
                     if let Err(e) = save_history_cost(
@@ -425,6 +559,7 @@ pub async fn run_history_trace(state: &AppState, mode: &str) -> AppResult<Value>
                         t_invest,
                         t_shares,
                         &fd,
+                        &basis_date,
                     )
                     .await
                     {

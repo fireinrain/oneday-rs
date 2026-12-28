@@ -24,6 +24,116 @@ pub fn start_all(state: AppState) {
     tokio::spawn(nt_sync_loop(state.clone()));
     tokio::spawn(proxy_loop(state.clone()));
     tokio::spawn(daily_loop(state.clone()));
+    tokio::spawn(preopen_factor_loop(state.clone()));
+    tokio::spawn(wencai_loop(state.clone()));
+}
+
+async fn active_factor_codes(state: &AppState) -> Vec<String> {
+    let mut codes = std::collections::BTreeSet::new();
+    if let Ok(rows) = crate::db::fetch_all(&state.db, "SELECT code FROM watchlist", &[]).await {
+        for r in rows {
+            if let Some(c) = r.get("code").and_then(|v| v.as_str()) {
+                if !c.is_empty() {
+                    codes.insert(c.to_string());
+                }
+            }
+        }
+    }
+    if let Ok(rows) = crate::db::fetch_all(
+        &state.db,
+        "SELECT code FROM track_pool WHERE status IN ('watching','pulling_back','ready','entered')",
+        &[],
+    )
+    .await
+    {
+        for r in rows {
+            if let Some(c) = r.get("code").and_then(|v| v.as_str()) {
+                if !c.is_empty() {
+                    codes.insert(c.to_string());
+                }
+            }
+        }
+    }
+    if let Ok(rows) = crate::db::fetch_all(&state.db, "SELECT p.code FROM portfolio_position p JOIN portfolio pf ON p.portfolio_id = pf.id WHERE pf.status = 'active'", &[]).await {
+        for r in rows { if let Some(c) = r.get("code").and_then(|v| v.as_str()) { if !c.is_empty() { codes.insert(c.to_string()); } } }
+    }
+    if let Ok(Some(last)) =
+        crate::db::fetch_scalar_str(&state.db, "SELECT MAX(date) FROM limit_up_pool", &[]).await
+    {
+        for table in ["limit_up_pool", "break_pool"] {
+            if let Ok(rows) = crate::db::fetch_all(
+                &state.db,
+                &format!("SELECT code FROM {table} WHERE date = ?"),
+                &[crate::db::DbVal::text(&last)],
+            )
+            .await
+            {
+                for r in rows {
+                    if let Some(c) = r.get("code").and_then(|v| v.as_str()) {
+                        if !c.is_empty() {
+                            codes.insert(c.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    codes.into_iter().collect()
+}
+
+async fn preopen_factor_loop(state: AppState) {
+    loop {
+        let now = crate::time::now_cn();
+        if (now.hour(), now.minute()) >= (9, 15) {
+            let today = now.format("%Y%m%d").to_string();
+            let is_open = crate::store::is_trading_day(&state.db, &today)
+                .await
+                .ok()
+                .flatten();
+            if is_open != Some(false)
+                && get_fetch_meta(&state.db, &today, "factor_preopen")
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_none()
+            {
+                let codes = active_factor_codes(&state).await;
+                let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+                let mut handles = Vec::new();
+                for c in codes {
+                    let st = state.clone();
+                    let sem = sem.clone();
+                    handles.push(tokio::spawn(async move {
+                        let _p = sem.acquire().await.ok();
+                        crate::factor::sync_adj_factor(&st.http, &st.db, &c, false)
+                            .await
+                            .unwrap_or(false)
+                    }));
+                }
+                let mut ok = 0;
+                for h in handles {
+                    if h.await.unwrap_or(false) {
+                        ok += 1;
+                    }
+                }
+                let _ = set_fetch_meta(&state.db, &today, "factor_preopen").await;
+                tracing::info!("盘前复权因子刷新完成 {today}：{ok} 只");
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
+async fn wencai_loop(state: AppState) {
+    loop {
+        let now = crate::time::now_cn();
+        let wd = chrono::Datelike::weekday(&now).num_days_from_monday();
+        let hm = now.format("%H%M").to_string();
+        if wd < 5 && hm.as_str() >= "1540" && hm.as_str() <= "2355" {
+            crate::modules::wencai::service::run_due_subscriptions(&state).await;
+        }
+        tokio::time::sleep(Duration::from_secs(300)).await;
+    }
 }
 
 /// 代理池刷新（对齐 `scheduler._proxy_loop`）：每 30 分钟检查一次，

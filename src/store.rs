@@ -503,17 +503,29 @@ pub async fn save_snapshot(pool: &AnyPool, d: &str, rows: &[RowMap]) -> AppResul
     db::upsert_many(pool, "market_snapshot", &mapped, &["date", "code"]).await
 }
 
-/// 最近 N 日 kline 的收盘价序列（升序）
+/// 最近 N 日 kline 的收盘价序列（升序，按复权因子换算为前复权；对齐源 `_recent_closes`）。
 pub async fn recent_closes(pool: &AnyPool, code: &str, n: i64) -> AppResult<Vec<f64>> {
+    if n <= 0 {
+        return Ok(vec![]);
+    }
     let rows = db::fetch_all(
         pool,
-        "SELECT close FROM daily_kline WHERE code = ? ORDER BY date DESC LIMIT ?",
+        "SELECT date, close FROM daily_kline WHERE code = ? AND close IS NOT NULL ORDER BY date DESC LIMIT ?",
         &[DbVal::text(code), DbVal::int(n)],
     )
     .await?;
+    let series = load_factor_series(pool, &[code.to_string()])
+        .await?
+        .remove(code)
+        .unwrap_or_default();
+    let anchor = series.latest();
     let mut out: Vec<f64> = rows
         .into_iter()
-        .filter_map(|r| r.get("close").and_then(Value::as_f64))
+        .filter_map(|r| {
+            let d = r.get("date").and_then(Value::as_str).unwrap_or("");
+            let c = r.get("close").and_then(Value::as_f64)?;
+            Some(c * series.at(d) / anchor)
+        })
         .collect();
     out.reverse();
     Ok(out)
@@ -565,13 +577,12 @@ pub async fn kline_recent_pct(pool: &AnyPool, code: &str, days: &[usize]) -> App
 ///
 /// 原实现主源为 akshare 腾讯历史行情，Rust 侧不可用，直接从同一域名的 fqkline 路径取数
 /// （数据源差异见 NEEDS_CONFIRMATION Q-002）。写入 `daily_kline`，按 (code,date) 幂等。
-pub async fn ensure_kline_tx(
+pub async fn fetch_kline_tx_rows(
     http: &reqwest::Client,
-    pool: &AnyPool,
     code: &str,
     start: chrono::NaiveDate,
     end: chrono::NaiveDate,
-) -> AppResult<usize> {
+) -> AppResult<Vec<RowMap>> {
     let prefix = if code.starts_with('6') || code.starts_with('5') || code.starts_with('9') {
         "sh"
     } else if code.starts_with('4') || code.starts_with('8') || code.starts_with("92") {
@@ -581,7 +592,7 @@ pub async fn ensure_kline_tx(
     };
     let key = format!("{prefix}{code}");
     let param = format!(
-        "{key},day,{}, {},640,qfq",
+        "{key},day,{}, {},640,",
         start.format("%Y-%m-%d"),
         end.format("%Y-%m-%d")
     );
@@ -595,7 +606,7 @@ pub async fn ensure_kline_tx(
         .await?;
     let node = v.get("data").and_then(|d| d.get(&key));
     let arr = node
-        .and_then(|n| n.get("qfqday").or_else(|| n.get("day")))
+        .and_then(|n| n.get("day"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
@@ -624,9 +635,26 @@ pub async fn ensure_kline_tx(
             ("volume".to_string(), num(5).into()),
         ]));
     }
+    Ok(rows)
+}
+
+pub async fn ensure_kline_tx(
+    http: &reqwest::Client,
+    pool: &AnyPool,
+    code: &str,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+) -> AppResult<usize> {
+    let rows = fetch_kline_tx_rows(http, code, start, end).await?;
     let n = rows.len();
     if n > 0 {
         db::upsert_many(pool, "daily_kline", &rows, &["code", "date"]).await?;
+    }
+    if let Err(e) = crate::factor::sync_adj_factor(http, pool, code, false).await {
+        eprintln!(
+            "[factor] ensure_kline 同步复权因子失败 {code}: {}",
+            e.message()
+        );
     }
     Ok(n)
 }
@@ -634,4 +662,536 @@ pub async fn ensure_kline_tx(
 /// 股票池全量（对齐 `store.get_stock_list`：`SELECT * FROM stock_list`）。
 pub async fn get_stock_list(pool: &AnyPool) -> AppResult<Vec<RowMap>> {
     db::fetch_all(pool, "SELECT * FROM stock_list", &[]).await
+}
+
+// ================================================================ 复权因子与价格口径（对齐 app/data/store.py）
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::adjust::{
+    self, adjust_price, pct_vs_ref, reference_prev_close, round_price, FactorSeries, PRICE_FIELDS,
+};
+
+static PRICE_MODE_CACHE: OnceLock<Mutex<Option<(Instant, String)>>> = OnceLock::new();
+
+fn mode_cache() -> &'static Mutex<Option<(Instant, String)>> {
+    PRICE_MODE_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn clear_price_mode_cache() {
+    if let Ok(mut g) = mode_cache().lock() {
+        *g = None;
+    }
+}
+
+pub async fn kline_price_mode(pool: &AnyPool) -> AppResult<String> {
+    if let Ok(g) = mode_cache().lock() {
+        if let Some((ts, mode)) = g.as_ref() {
+            if ts.elapsed() < Duration::from_secs(1) {
+                return Ok(mode.clone());
+            }
+        }
+    }
+    let mode = if let Some(m) = db::get_meta(pool, "kline_price_mode").await? {
+        m
+    } else {
+        let has = db::exists(pool, "SELECT 1 FROM daily_kline LIMIT 1", &[]).await?;
+        if has {
+            "legacy_qfq".to_string()
+        } else {
+            "raw".to_string()
+        }
+    };
+    if let Ok(mut g) = mode_cache().lock() {
+        *g = Some((Instant::now(), mode.clone()));
+    }
+    Ok(mode)
+}
+
+pub async fn set_kline_price_mode(pool: &AnyPool, mode: &str) -> AppResult<()> {
+    db::set_meta(pool, "kline_price_mode", mode).await?;
+    if let Ok(mut g) = mode_cache().lock() {
+        *g = Some((Instant::now(), mode.to_string()));
+    }
+    Ok(())
+}
+
+pub async fn list_meta_prefix(
+    pool: &AnyPool,
+    prefix: &str,
+) -> AppResult<std::collections::HashMap<String, String>> {
+    let key = db::ident("key");
+    let val = db::ident("value");
+    let rows = db::fetch_all(
+        pool,
+        &format!("SELECT {key} AS k, {val} AS v FROM meta WHERE {key} LIKE ?"),
+        &[DbVal::text(format!("{prefix}%"))],
+    )
+    .await?;
+    let mut out = std::collections::HashMap::new();
+    for r in rows {
+        if let (Some(k), Some(v)) = (
+            r.get("k").and_then(Value::as_str),
+            r.get("v").map(|v| match v {
+                Value::Null => String::new(),
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            }),
+        ) {
+            out.insert(k.to_string(), v);
+        }
+    }
+    Ok(out)
+}
+
+pub async fn delete_meta_prefix(pool: &AnyPool, prefix: &str) -> AppResult<u64> {
+    let key = db::ident("key");
+    db::execute(
+        pool,
+        &format!("DELETE FROM meta WHERE {key} LIKE ?"),
+        &[DbVal::text(format!("{prefix}%"))],
+    )
+    .await
+}
+
+pub async fn replace_adj_factors(
+    pool: &AnyPool,
+    code: &str,
+    events: &[(String, f64)],
+    source: &str,
+) -> AppResult<usize> {
+    let norm = FactorSeries::new(events);
+    let now = crate::time::now_cn()
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let mut rows: Vec<RowMap> = Vec::new();
+    rows.push(RowMap::from_iter([
+        ("code".into(), Value::from(code)),
+        ("date".into(), Value::from("19000101")),
+        ("factor".into(), Value::from(1.0)),
+        ("source".into(), Value::from(source)),
+        ("updated_at".into(), Value::from(now.clone())),
+    ]));
+    let mut n = 0usize;
+    for (d, f) in norm.events() {
+        if d.as_str() <= "19000101" || (f - 1.0).abs() < 1e-9 {
+            continue;
+        }
+        rows.push(RowMap::from_iter([
+            ("code".into(), Value::from(code)),
+            ("date".into(), Value::from(d)),
+            ("factor".into(), Value::from(f)),
+            ("source".into(), Value::from(source)),
+            ("updated_at".into(), Value::from(now.clone())),
+        ]));
+        n += 1;
+    }
+    db::execute(
+        pool,
+        "DELETE FROM adj_factor WHERE code = ?",
+        &[DbVal::text(code)],
+    )
+    .await?;
+    db::upsert_many(pool, "adj_factor", &rows, &["code", "date"]).await?;
+    let _ = n;
+    Ok(n)
+}
+
+pub async fn load_factor_series(
+    pool: &AnyPool,
+    codes: &[String],
+) -> AppResult<std::collections::HashMap<String, FactorSeries>> {
+    let mut wanted: Vec<String> = Vec::new();
+    for c in codes {
+        if !c.is_empty() && !wanted.contains(c) {
+            wanted.push(c.clone());
+        }
+    }
+    let mut out: std::collections::HashMap<String, FactorSeries> = wanted
+        .iter()
+        .map(|c| (c.clone(), FactorSeries::default()))
+        .collect();
+    let mut events: std::collections::HashMap<String, Vec<(String, f64)>> =
+        std::collections::HashMap::new();
+    for batch in wanted.chunks(400) {
+        let ph = vec!["?"; batch.len()].join(",");
+        let binds: Vec<DbVal> = batch.iter().map(DbVal::text).collect();
+        let rows = db::fetch_all(
+            pool,
+            &format!(
+                "SELECT code, date, factor FROM adj_factor WHERE code IN ({ph}) ORDER BY code, date"
+            ),
+            &binds,
+        )
+        .await?;
+        for r in rows {
+            let (Some(c), Some(d)) = (
+                r.get("code").and_then(Value::as_str),
+                r.get("date").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let Some(f) = r.get("factor").and_then(Value::as_f64) else {
+                continue;
+            };
+            events
+                .entry(c.to_string())
+                .or_default()
+                .push((d.to_string(), f));
+        }
+    }
+    for (c, ev) in events {
+        out.insert(c, FactorSeries::new(&ev));
+    }
+    Ok(out)
+}
+
+pub async fn adj_factor_on(pool: &AnyPool, code: &str, date: &str) -> AppResult<f64> {
+    let mut m = load_factor_series(pool, &[code.to_string()]).await?;
+    Ok(m.remove(code).unwrap_or_default().at(date))
+}
+
+pub async fn adj_factor_synced_stamp(pool: &AnyPool, code: &str) -> AppResult<String> {
+    let rows = db::fetch_all(
+        pool,
+        "SELECT updated_at FROM adj_factor WHERE code = ? ORDER BY updated_at DESC LIMIT 1",
+        &[DbVal::text(code)],
+    )
+    .await?;
+    Ok(rows
+        .first()
+        .and_then(|r| r.get("updated_at"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string())
+}
+
+pub async fn adj_factor_synced_on(pool: &AnyPool, code: &str) -> AppResult<String> {
+    let stamp = adj_factor_synced_stamp(pool, code).await?;
+    Ok(stamp.chars().take(10).collect())
+}
+
+pub async fn save_daily_kline(pool: &AnyPool, rows: &[RowMap]) -> AppResult<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    db::upsert_many(pool, "daily_kline", rows, &["code", "date"]).await
+}
+
+pub async fn prev_raw_bar(
+    pool: &AnyPool,
+    code: &str,
+    before_date: &str,
+) -> AppResult<Option<RowMap>> {
+    let rows = db::fetch_all(
+        pool,
+        "SELECT date, close FROM daily_kline WHERE code = ? AND date < ? ORDER BY date DESC LIMIT 1",
+        &[DbVal::text(code), DbVal::text(before_date)],
+    )
+    .await?;
+    Ok(rows.into_iter().next())
+}
+
+pub async fn prev_raw_bars(
+    pool: &AnyPool,
+    codes: &[String],
+    before_date: &str,
+) -> AppResult<std::collections::HashMap<String, RowMap>> {
+    let mut uniq: Vec<String> = Vec::new();
+    for c in codes {
+        if !uniq.contains(c) {
+            uniq.push(c.clone());
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    if uniq.is_empty() {
+        return Ok(out);
+    }
+    for batch in uniq.chunks(400) {
+        let ph = vec!["?"; batch.len()].join(",");
+        let mut binds: Vec<DbVal> = batch.iter().map(DbVal::text).collect();
+        binds.push(DbVal::text(before_date));
+        let sql = format!(
+            "SELECT d.code, d.date, d.close FROM daily_kline d JOIN (SELECT code, MAX(date) AS max_date FROM daily_kline WHERE code IN ({ph}) AND date < ? GROUP BY code) x ON d.code = x.code AND d.date = x.max_date"
+        );
+        for r in db::fetch_all(pool, &sql, &binds).await? {
+            if let Some(c) = r.get("code").and_then(Value::as_str) {
+                out.insert(c.to_string(), r);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn scaled_row(raw: &RowMap, series: &FactorSeries, mode: &str, anchor: f64) -> RowMap {
+    let mut out = raw.clone();
+    if mode == "none" {
+        return out;
+    }
+    let date = raw.get("date").and_then(Value::as_str).unwrap_or("");
+    let f = series.at(date);
+    for col in PRICE_FIELDS {
+        if let Some(v) = out.get(col).and_then(Value::as_f64) {
+            if let Some(nv) = adjust_price(Some(v), f, mode, anchor) {
+                out.insert(col.to_string(), Value::from(nv));
+            }
+        }
+    }
+    out
+}
+
+fn decorate_with_ref(
+    out: &mut RowMap,
+    raw: &RowMap,
+    prev_raw: Option<&RowMap>,
+    series: &FactorSeries,
+) {
+    for col in PRICE_FIELDS {
+        let raw_val = raw.get(col).and_then(Value::as_f64);
+        let rp = round_price(raw_val);
+        out.insert(
+            format!("raw_{col}"),
+            rp.map(Value::from).unwrap_or(Value::Null),
+        );
+    }
+    let date = raw.get("date").and_then(Value::as_str).unwrap_or("");
+    out.insert("factor".into(), Value::from(series.at(date)));
+    let mut ref_close = None;
+    if let Some(prev) = prev_raw {
+        let pc = prev.get("close").and_then(Value::as_f64);
+        let pd = prev.get("date").and_then(Value::as_str).unwrap_or("");
+        ref_close = reference_prev_close(pc, pd, date, series);
+    }
+    out.insert(
+        "ref_close".into(),
+        ref_close.map(Value::from).unwrap_or(Value::Null),
+    );
+    let pct = pct_vs_ref(raw.get("close").and_then(Value::as_f64), ref_close);
+    out.insert("pct".into(), pct.map(Value::from).unwrap_or(Value::Null));
+}
+
+/// 对齐 `store.get_kline(code, start, end, adjust, anchor)`。
+pub async fn get_kline_adjust(
+    pool: &AnyPool,
+    code: &str,
+    start: &str,
+    end: &str,
+    adjust_mode: &str,
+    anchor: Option<&str>,
+) -> AppResult<Vec<RowMap>> {
+    let mode = adjust::normalize_adjust(Some(adjust_mode), "none")
+        .map_err(crate::error::AppError::bad_request)?;
+    let raw_rows = get_kline(pool, code, start, end).await?;
+    if mode == "none" || raw_rows.is_empty() {
+        return Ok(raw_rows);
+    }
+    let mut map = load_factor_series(pool, &[code.to_string()]).await?;
+    let series = map.remove(code).unwrap_or_default();
+    let anchor_factor = match anchor {
+        Some(a) if !a.is_empty() => series.at(a),
+        _ => series.latest(),
+    };
+    let mut prev = if let Some(first) = raw_rows.first() {
+        let d = first.get("date").and_then(Value::as_str).unwrap_or("");
+        prev_raw_bar(pool, code, d).await?
+    } else {
+        None
+    };
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for raw in &raw_rows {
+        let mut row = scaled_row(raw, &series, &mode, anchor_factor);
+        decorate_with_ref(&mut row, raw, prev.as_ref(), &series);
+        prev = Some(raw.clone());
+        out.push(row);
+    }
+    Ok(out)
+}
+
+/// 对齐 `store.get_kline_chart`（默认 qfq、价格四舍五入到分、始终附加装饰字段）。
+pub async fn get_kline_chart(
+    pool: &AnyPool,
+    code: &str,
+    start: &str,
+    end: &str,
+    adjust_mode: &str,
+) -> AppResult<Vec<RowMap>> {
+    let mode = adjust::normalize_adjust(Some(adjust_mode), "qfq")
+        .map_err(crate::error::AppError::bad_request)?;
+    let raw_rows = get_kline(pool, code, start, end).await?;
+    if raw_rows.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut map = load_factor_series(pool, &[code.to_string()]).await?;
+    let series = map.remove(code).unwrap_or_default();
+    let anchor = series.latest();
+    let first_date = raw_rows[0]
+        .get("date")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut prev = prev_raw_bar(pool, code, first_date).await?;
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for raw in &raw_rows {
+        let mut row = scaled_row(raw, &series, &mode, anchor);
+        if mode != "none" {
+            for col in PRICE_FIELDS {
+                if let Some(v) = row.get(col).and_then(Value::as_f64) {
+                    if let Some(rv) = round_price(Some(v)) {
+                        row.insert(col.to_string(), Value::from(rv));
+                    }
+                }
+            }
+        }
+        decorate_with_ref(&mut row, raw, prev.as_ref(), &series);
+        prev = Some(raw.clone());
+        out.push(row);
+    }
+    Ok(out)
+}
+
+pub async fn get_klines_many_adjust(
+    pool: &AnyPool,
+    codes: &[String],
+    start: &str,
+    end: &str,
+    adjust_mode: &str,
+) -> AppResult<std::collections::HashMap<String, std::collections::BTreeMap<String, RowMap>>> {
+    let mode = adjust::normalize_adjust(Some(adjust_mode), "none")
+        .map_err(crate::error::AppError::bad_request)?;
+    let mut out: std::collections::HashMap<String, std::collections::BTreeMap<String, RowMap>> =
+        std::collections::HashMap::new();
+    let mut uniq: Vec<String> = Vec::new();
+    for c in codes {
+        if !uniq.contains(c) {
+            uniq.push(c.clone());
+        }
+    }
+    for c in &uniq {
+        out.entry(c.clone()).or_default();
+    }
+    if uniq.is_empty() {
+        return Ok(out);
+    }
+    for batch in uniq.chunks(400) {
+        let ph = vec!["?"; batch.len()].join(",");
+        let mut binds: Vec<DbVal> = batch.iter().map(DbVal::text).collect();
+        binds.push(DbVal::text(start));
+        binds.push(DbVal::text(end));
+        let rows = db::fetch_all(
+            pool,
+            &format!("SELECT * FROM daily_kline WHERE code IN ({ph}) AND date>=? AND date<=? ORDER BY code, date"),
+            &binds,
+        ).await?;
+        for r in rows {
+            if let (Some(c), Some(d)) = (
+                r.get("code").and_then(Value::as_str),
+                r.get("date").and_then(Value::as_str),
+            ) {
+                out.entry(c.to_string())
+                    .or_default()
+                    .insert(d.to_string(), r);
+            }
+        }
+    }
+    if mode == "none" {
+        return Ok(out);
+    }
+    let series_map = load_factor_series(pool, &uniq).await?;
+    let prev_first = prev_raw_bars(pool, &uniq, start).await?;
+    for (code, by_date) in out.iter_mut() {
+        let series = series_map.get(code).cloned().unwrap_or_default();
+        let anchor = series.latest();
+        let mut prev = prev_first.get(code).cloned();
+        for raw in by_date.values_mut() {
+            let raw_clone = raw.clone();
+            let mut adj = scaled_row(&raw_clone, &series, &mode, anchor);
+            decorate_with_ref(&mut adj, &raw_clone, prev.as_ref(), &series);
+            *raw = adj;
+            prev = Some(raw_clone);
+        }
+    }
+    Ok(out)
+}
+
+pub async fn get_kline_series_many_adjust(
+    pool: &AnyPool,
+    codes: &[String],
+    start: &str,
+    end: &str,
+    cols: &[&str],
+    adjust_mode: &str,
+) -> AppResult<std::collections::HashMap<String, Vec<RowMap>>> {
+    let mode = adjust::normalize_adjust(Some(adjust_mode), "qfq")
+        .map_err(crate::error::AppError::bad_request)?;
+    let want: Vec<&str> = if cols.is_empty() {
+        vec![
+            "code", "date", "open", "high", "low", "close", "volume", "amount",
+        ]
+    } else {
+        cols.to_vec()
+    };
+    if !want.contains(&"code") || !want.contains(&"date") {
+        return Err(crate::error::AppError::Other(
+            "cols 必须包含 code 与 date（用于分组与排序）".into(),
+        ));
+    }
+    let col_sql = want.join(",");
+    let mut out: std::collections::HashMap<String, Vec<RowMap>> = std::collections::HashMap::new();
+    let mut uniq: Vec<String> = Vec::new();
+    for c in codes {
+        if !uniq.contains(c) {
+            uniq.push(c.clone());
+        }
+    }
+    for c in &uniq {
+        out.entry(c.clone()).or_default();
+    }
+    if uniq.is_empty() {
+        return Ok(out);
+    }
+    for batch in uniq.chunks(400) {
+        let ph = vec!["?"; batch.len()].join(",");
+        let mut binds: Vec<DbVal> = batch.iter().map(DbVal::text).collect();
+        binds.push(DbVal::text(start));
+        binds.push(DbVal::text(end));
+        let rows = db::fetch_all(
+            pool,
+            &format!("SELECT {col_sql} FROM daily_kline WHERE code IN ({ph}) AND date>=? AND date<=? ORDER BY code, date"),
+            &binds,
+        ).await?;
+        for r in rows {
+            if let Some(c) = r.get("code").and_then(Value::as_str) {
+                out.entry(c.to_string()).or_default().push(r);
+            }
+        }
+    }
+    let price_cols: Vec<&str> = want
+        .iter()
+        .copied()
+        .filter(|c| PRICE_FIELDS.contains(c))
+        .collect();
+    if mode == "none" || price_cols.is_empty() {
+        return Ok(out);
+    }
+    let series_map = load_factor_series(pool, &uniq).await?;
+    for (code, rows) in out.iter_mut() {
+        let series = series_map.get(code).cloned().unwrap_or_default();
+        let anchor = series.latest();
+        for row in rows.iter_mut() {
+            let date = row
+                .get("date")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let f = series.at(&date);
+            for col in &price_cols {
+                if let Some(v) = row.get(*col).and_then(Value::as_f64) {
+                    if let Some(adj) = adjust_price(Some(v), f, &mode, anchor) {
+                        row.insert(format!("raw_{col}"), Value::from(v));
+                        row.insert((*col).to_string(), Value::from(adj));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }

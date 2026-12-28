@@ -608,11 +608,11 @@ async fn backfill_daily_run(
     let tid = if light_only {
         state
             .tasks
-            .submit(|| async move { crate::scheduler::run_light_only(&st).await })
+            .submit(|| async move { crate::scheduler::run_light_only(&st).await })?
     } else {
         state
             .tasks
-            .submit(|| async move { crate::scheduler::run_daily(&st, true).await })
+            .submit(|| async move { crate::scheduler::run_daily(&st, true).await })?
     };
     Ok(success(json!({
         "task_id": tid, "status": "running", "mode": if light_only { "light" } else { "full" },

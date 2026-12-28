@@ -16,4 +16,5 @@ pub mod system;
 pub mod track;
 pub mod users;
 pub mod watch;
+pub mod wencai;
 pub mod xuanxue;

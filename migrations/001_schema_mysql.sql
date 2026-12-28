@@ -239,6 +239,9 @@ CREATE TABLE IF NOT EXISTS `track_pool` (
   `entry_score` DOUBLE,
   `entry_price` DOUBLE,
   `entry_stop` DOUBLE,
+  `latest_raw` DOUBLE,
+  `entry_raw` DOUBLE,
+  `entry_stop_raw` DOUBLE,
   `entry_confirm` LONGTEXT,
   `exit_date` LONGTEXT,
   `exit_reason` LONGTEXT,
@@ -321,6 +324,7 @@ CREATE TABLE IF NOT EXISTS `portfolio_position` (
   `avg_cost` DOUBLE NOT NULL,
   `last_price` DOUBLE,
   `last_date` LONGTEXT,
+  `frac_shares` DOUBLE DEFAULT 0,
   PRIMARY KEY (`id`),
   CONSTRAINT `uq_portfolio_position_pid_code` UNIQUE (`portfolio_id`, `code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -622,6 +626,7 @@ CREATE TABLE IF NOT EXISTS `nt_history_cost` (
   `total_shares` DOUBLE,
   `first_buy_date` LONGTEXT,
   `calc_date` LONGTEXT,
+  `basis_date` VARCHAR(16),
   CONSTRAINT `uq_nt_hist_cost_key` UNIQUE (`ts_code`, `holder_name`),
   KEY `idx_nt_hist_code` (`ts_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -751,3 +756,75 @@ CREATE TABLE IF NOT EXISTS `call_auction_daily_stat` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 与源索引对应的 PostgreSQL/SQLite 索引已在 CREATE TABLE 中内联（MySQL 索引名表内唯一）。
+
+CREATE TABLE IF NOT EXISTS `adj_factor` (
+  `code` VARCHAR(64) NOT NULL,
+  `date` VARCHAR(8) NOT NULL,
+  `factor` DOUBLE NOT NULL,
+  `source` VARCHAR(16),
+  `updated_at` VARCHAR(32),
+  PRIMARY KEY (`code`, `date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `wencai_favorite` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL DEFAULT 0,
+  `question` LONGTEXT NOT NULL,
+  `query_type` VARCHAR(16) NOT NULL DEFAULT 'stock',
+  `question_hash` VARCHAR(64) NOT NULL,
+  `note` VARCHAR(200),
+  `created_at` VARCHAR(64) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_wencai_favorite` (`user_id`, `question_hash`),
+  KEY `idx_wencai_favorite_user` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `wencai_subscription` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL DEFAULT 0,
+  `name` VARCHAR(120) NOT NULL DEFAULT '',
+  `question` LONGTEXT NOT NULL,
+  `query_type` VARCHAR(16) NOT NULL DEFAULT 'stock',
+  `question_hash` VARCHAR(64) NOT NULL,
+  `enabled` BIGINT NOT NULL DEFAULT 1,
+  `last_run_date` VARCHAR(16),
+  `last_status` VARCHAR(24),
+  `last_message` LONGTEXT,
+  `last_row_count` BIGINT NOT NULL DEFAULT 0,
+  `created_at` VARCHAR(64) NOT NULL,
+  `updated_at` VARCHAR(64) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_wencai_subscription` (`user_id`, `question_hash`),
+  KEY `idx_wencai_subscription_enabled` (`enabled`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `wencai_subscription_run` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `subscription_id` BIGINT NOT NULL,
+  `trade_date` VARCHAR(16) NOT NULL,
+  `question` LONGTEXT NOT NULL,
+  `query_type` VARCHAR(16) NOT NULL DEFAULT 'stock',
+  `status` VARCHAR(24) NOT NULL,
+  `row_count` BIGINT NOT NULL DEFAULT 0,
+  `picked_count` BIGINT NOT NULL DEFAULT 0,
+  `attempts` BIGINT NOT NULL DEFAULT 0,
+  `message` LONGTEXT,
+  `started_at` VARCHAR(64),
+  `finished_at` VARCHAR(64),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_wencai_subscription_run` (`subscription_id`, `trade_date`),
+  KEY `idx_wencai_subscription_run_date` (`trade_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `wencai_subscription_pick` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `run_id` BIGINT NOT NULL,
+  `subscription_id` BIGINT NOT NULL,
+  `trade_date` VARCHAR(16) NOT NULL,
+  `code` VARCHAR(16) NOT NULL,
+  `name` VARCHAR(120) NOT NULL DEFAULT '',
+  `pick_price` DOUBLE,
+  `change_pct` DOUBLE,
+  `extra_json` LONGTEXT,
+  `created_at` VARCHAR(64) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_wencai_subscription_pick` (`run_id`, `code`),
+  KEY `idx_wencai_subscription_pick_sub` (`subscription_id`, `trade_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

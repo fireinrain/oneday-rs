@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api, type BacktestResult, type Trade } from '../api'
 import { pollTask } from '../composables/useTaskPoll'
 import { useAbortOnUnmount } from '../composables/useAbortOnUnmount'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import EChart from '../components/EChart.vue'
 import { usePalette } from '../theme'
 import KlineModal from '../components/KlineModal.vue'
@@ -28,6 +29,7 @@ const err = ref('')
 const result = ref<BacktestResult | null>(null)
 const modal = ref<{ code: string; name: string } | null>(null)
 const emModal = ref<{ code: string; name: string } | null>(null)
+const wl = useWatchlistToggle()
 const onlyMode = ref('')
 
 onMounted(async () => {
@@ -83,7 +85,7 @@ async function run() {
     return
   } catch (e: any) {
     if (e?.name === 'AbortError') return   // 卸载/取代，不是失败
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     if (ac) aborts.release(ac)
     running.value = false
@@ -216,7 +218,7 @@ const fmtPct = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%'
       </div>
     </div>
 
-    <div v-if="err" class="panel mb16" style="border-color: #f85149">
+    <div v-if="err.trim()" class="panel mb16" style="border-color: #f85149">
       <span class="up">回测失败：</span>{{ err }}
     </div>
 
@@ -297,7 +299,7 @@ const fmtPct = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%'
             <thead>
               <tr>
                 <th>信号日</th><th>T+1</th><th>代码</th><th>名称</th><th>模式</th><th>竞价高开%</th>
-                <th>买入</th><th>卖出</th><th>收益</th><th>出场</th>
+                <th>买入(不复权)</th><th>卖出(不复权)</th><th>收益</th><th>出场</th><th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -312,10 +314,19 @@ const fmtPct = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%'
                 <td><a class="accent" style="cursor: pointer" @click.stop="emModal = { code: t.code, name: t.name }">{{ t.name }}</a></td>
                 <td><span class="pill accent">{{ t.mode }}</span></td>
                 <td :class="pnlClass(t.gap ?? 0)">{{ t.gap == null ? '-' : fmtPct(t.gap) }}</td>
-                <td>{{ t.entry.toFixed(2) }}</td>
-                <td>{{ t.exit.toFixed(2) }}</td>
+                <td>{{ (t.entry_raw ?? t.entry).toFixed(2) }}</td>
+                <td>{{ (t.exit_raw ?? t.exit).toFixed(2) }}</td>
                 <td :class="pnlClass(t.pnl)"><b>{{ fmtPct(t.pnl) }}</b></td>
                 <td class="muted">{{ t.exit_reason }}</td>
+                <td>
+                  <button
+                    class="ghost wl-mini"
+                    :class="{ on: wl.isAdded(t.code) }"
+                    :disabled="wl.isPending(t.code)"
+                    :title="wl.isAdded(t.code) ? '再点一次移出自选' : '加入自选观察'"
+                    @click.stop="wl.toggle(t.code, t.name)"
+                  >{{ wl.labelFor(t.code) }}</button>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -327,7 +338,7 @@ const fmtPct = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%'
         <div class="table-wrap" style="max-height: 240px">
           <table>
             <thead>
-              <tr><th>信号日</th><th>代码</th><th>名称</th><th>模式</th><th>过滤原因</th></tr>
+              <tr><th>信号日</th><th>代码</th><th>名称</th><th>模式</th><th>过滤原因</th><th>操作</th></tr>
             </thead>
             <tbody>
               <tr v-for="(s, i) in result.skipped" :key="i">
@@ -336,6 +347,15 @@ const fmtPct = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%'
                 <td>{{ s.name }}</td>
                 <td class="muted">{{ s.mode }}</td>
                 <td class="gold">{{ s.reason }}</td>
+                <td>
+                  <button
+                    class="ghost wl-mini"
+                    :class="{ on: wl.isAdded(s.code) }"
+                    :disabled="wl.isPending(s.code)"
+                    :title="wl.isAdded(s.code) ? '再点一次移出自选' : '加入自选观察'"
+                    @click.stop="wl.toggle(s.code, s.name)"
+                  >{{ wl.labelFor(s.code) }}</button>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -349,3 +369,20 @@ const fmtPct = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%'
     <EmChartModal v-if="emModal" :code="emModal.code" :name="emModal.name" @close="emModal = null" />
   </div>
 </template>
+
+<style scoped>
+.wl-mini {
+  font-size: 11px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.wl-mini:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.wl-mini.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
+}
+</style>

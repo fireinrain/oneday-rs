@@ -5,6 +5,7 @@ import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import EChart from '../components/EChart.vue'
 import { usePoll } from '../composables/usePoll'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import {
   previewChange,
   saveSettings,
@@ -180,7 +181,7 @@ async function refreshTelegraph(append = false) {
     updatedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
     return true as const
   } catch (e: any) {
-    tgErr.value = e?.response?.data?.message || e.message
+    tgErr.value = e?.message
     return false as const
   } finally {
     tgLoading.value = false
@@ -229,7 +230,7 @@ async function refreshChanges() {
     updatedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
     return true as const
   } catch (e: any) {
-    chErr.value = e?.response?.data?.message || e.message
+    chErr.value = e?.message
     return false as const
   } finally {
     chLoading.value = false
@@ -249,7 +250,7 @@ async function refreshYesterday() {
     updatedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
     return true as const
   } catch (e: any) {
-    yzErr.value = e?.response?.data?.message || e.message
+    yzErr.value = e?.message
     return false as const
   } finally {
     yzLoading.value = false
@@ -263,7 +264,7 @@ async function loadYzStats() {
     const r = await api.liveYesterdayZtStats(60)
     yzStats.value = r.series || []
   } catch (e: any) {
-    yzStatsErr.value = e?.response?.data?.message || e.message
+    yzStatsErr.value = e?.message
   } finally {
     yzStatsLoading.value = false
   }
@@ -291,7 +292,7 @@ function pickSeriesPoint(idx: number) {
       yzErr.value = ''
     })
     .catch((e: any) => {
-      yzErr.value = e?.response?.data?.message || e.message
+      yzErr.value = e?.message
     })
     .finally(() => {
       yzLoading.value = false
@@ -426,6 +427,10 @@ const fmtTime = (t: string) => (t && t.length >= 4 ? `${t.slice(0, 2)}:${t.slice
 
 const shortDate = (d: string) => (d && d.length === 8 ? `${d.slice(4, 6)}/${d.slice(6, 8)}` : d)
 
+// ---- 自选切换 ----
+// 走共享 composable：按 code 记状态，盘口异动里同代码的多条记录会同步（详见 composable 注释）。
+const wl = useWatchlistToggle()
+
 const chartOption = computed(() => {
   const s = yzStats.value
   const dates = s.map((p) => shortDate(p.date))
@@ -517,7 +522,7 @@ onMounted(async () => {
           </div>
         </div>
         <div class="scroll-block tg">
-          <div v-if="tgErr" class="block-err">电报：{{ tgErr }}</div>
+          <div v-if="tgErr.trim()" class="block-err">电报：{{ tgErr }}</div>
           <div
             v-for="it in tgItems"
             :key="it.id"
@@ -579,7 +584,7 @@ onMounted(async () => {
           </label>
         </div>
         <div class="scroll-block">
-          <div v-if="chErr" class="block-err">异动：{{ chErr }}</div>
+          <div v-if="chErr.trim()" class="block-err">异动：{{ chErr }}</div>
           <div class="ch-item ch-head">
             <span class="muted">时间</span>
             <span class="muted">股票</span>
@@ -591,6 +596,7 @@ onMounted(async () => {
               :title="chSort === 'none' ? '点击按次数从多到少' : chSort === 'desc' ? '当前从多到少，点击切换从少到多' : '当前从少到多，点击恢复时间序'"
               @click="toggleChSort"
             >次数<span class="ch-sort-arrow">{{ chSort === 'desc' ? '▼' : chSort === 'asc' ? '▲' : '↕' }}</span></button>
+            <span></span>
           </div>
           <div
             v-for="it in chRows"
@@ -609,6 +615,13 @@ onMounted(async () => {
             <span class="ch-times" :title="`${it.name} 今日${CHANGE_TYPES[chType] || '盘口异动'}第 ${it.times} 次（9:00 重置）`">
               第 {{ it.times }} 次
             </span>
+            <button
+              class="ghost wl-mini"
+              :class="{ on: wl.isAdded(it.code) }"
+              :disabled="wl.isPending(it.code)"
+              :title="wl.isAdded(it.code) ? '再点一次移出自选（同代码其它异动记录同步）' : '加入自选观察'"
+              @click.stop="wl.toggle(it.code, it.name)"
+            >{{ wl.labelFor(it.code) }}</button>
           </div>
           <div v-if="!chLoading && !chErr && !chRows.length" class="empty">
             {{ chQuery.trim() ? '没有匹配的异动消息' : '该类型今日无异动' }}
@@ -636,7 +649,7 @@ onMounted(async () => {
           点击图中任意交易日期，下方表格联动查看当天明细。大面 = 当天跌 ≥5%。
         </div>
       </div>
-      <div v-if="yzErr" class="block-err">昨涨停：{{ yzErr }}</div>
+      <div v-if="yzErr.trim()" class="block-err">昨涨停：{{ yzErr }}</div>
       <div v-else class="metric-row">
         <div class="metric">
           <div class="label">昨日涨停</div>
@@ -674,6 +687,7 @@ onMounted(async () => {
               <th>成交额</th>
               <th class="sortable" @click="toggleSort('zt_days')">近期涨停{{ sortKey === 'zt_days' ? (sortDir === 'desc' ? '▼' : '▲') : '' }}</th>
               <th>行业</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -698,9 +712,18 @@ onMounted(async () => {
               <td>{{ fmtAmt(it.amount) }}</td>
               <td class="muted">{{ it.zt_count ?? '—' }}天{{ it.zt_days ?? '' }}次</td>
               <td class="muted">{{ it.sector || '-' }}</td>
+              <td>
+                <button
+                  class="ghost wl-mini"
+                  :class="{ on: wl.isAdded(it.code) }"
+                  :disabled="wl.isPending(it.code)"
+                  :title="wl.isAdded(it.code) ? '再点一次移出自选' : '加入自选观察'"
+                  @click.stop="wl.toggle(it.code, it.name)"
+                >{{ wl.labelFor(it.code) }}</button>
+              </td>
             </tr>
             <tr v-if="!yzErr && !yzItems.length">
-              <td colspan="10" class="empty" style="padding: 30px">暂无可交易日数据</td>
+              <td colspan="11" class="empty" style="padding: 30px">暂无可交易日数据</td>
             </tr>
           </tbody>
         </table>
@@ -713,6 +736,22 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* 与竞价/曾涨停/每日复盘页的「加自选」按钮同款（ghost wl-mini），别在这里另起一套样式 */
+.wl-mini {
+  font-size: 11px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.wl-mini:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* 已在自选：按钮保持可点（再点即移除），只换配色提示当前状态 */
+.wl-mini.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
+}
 .live-grid {
   display: grid;
   grid-template-columns: 1.4fr 1fr;
@@ -786,7 +825,7 @@ onMounted(async () => {
 .ch-search-clear:hover { color: var(--text); }
 @media (max-width: 560px) {
   .ch-search input { width: 120px; }
-  .ch-item { grid-template-columns: 58px minmax(0, 1fr) 34px 54px 50px; gap: 6px; }
+  .ch-item { grid-template-columns: 54px minmax(0, 1fr) 30px 50px 46px 58px; gap: 5px; }
 }
 .tg-item { padding: 8px 0; border-bottom: 1px dashed var(--border, #30363d); }
 .flash { animation: flashbg 2.5s ease-out; }
@@ -808,7 +847,7 @@ onMounted(async () => {
 /* 列头与数据行共用同一套栅格，点「次数」才能真正按列排序 */
 .ch-item {
   display: grid;
-  grid-template-columns: 68px minmax(0, 1fr) 40px 62px 52px;
+  grid-template-columns: 68px minmax(0, 1fr) 40px 62px 52px 64px;
   align-items: center;
   gap: 8px;
   padding: 7px 0;
@@ -858,6 +897,7 @@ onMounted(async () => {
   border: 1px solid #f85149;
   border-radius: 6px;
   color: #f85149;
+  background: color-mix(in srgb, #f85149 8%, transparent);
   font-size: 13px;
 }
 .status-dot {

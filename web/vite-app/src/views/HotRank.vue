@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { api, type HotRankLive, type HotRankRow, type HotRankSource, type WatchlistItem } from '../api'
+import { api, type HotRankLive, type HotRankRow, type HotRankSource } from '../api'
 import EChart from '../components/EChart.vue'
 import { usePoll } from '../composables/usePoll'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import { usePalette, useTheme } from '../theme'
@@ -26,8 +27,34 @@ const trendData = ref<{ time: string; rank: number | null; rate: number | null }
 const trendModal = ref(false)
 const modal = ref<{ code: string; name: string } | null>(null)
 
+// 全网热度列表 iframe 视图
+const showHeatList = ref(false)
+const HEAT_LIST_URL = 'http://wzslinker.top/companys/%E6%83%85%E7%BB%AA%E4%B8%BA%E7%8E%8B-01%E5%85%AB%E4%B8%80%E7%83%AD%E6%A6%9C.html'
+// iframe 走本站同源反向代理，避免目标站 X-Frame-Options: SAMEORIGIN 拦截
+const HEAT_LIST_IFRAME_SRC = '/api/hot-rank/heat-list'
+
+function openHeatList() {
+  modal.value = null
+  klineModal.value = null
+  trendModal.value = false
+  showHeatList.value = true
+}
+
+function backToHotRank() {
+  showHeatList.value = false
+}
+
+function openHeatInNewWindow() {
+  window.open(HEAT_LIST_URL, '_blank', 'noopener,noreferrer')
+}
+
 // ---- 自选（热榜侧快捷关注，完整列表在 自选观察 页面）----
-const watchlist = ref<WatchlistItem[]>([])
+// 统一走共享 composable，与其它列表页保持一致（+自选 / 已自选，再点一次移除）。
+const wl = useWatchlistToggle()
+
+function addWlFromRow(row: HotRankRow) {
+  void wl.toggle(row.code, row.name || '')
+}
 
 const evSource = ref('ths')
 const evMode = ref<'line' | 'heat'>('line')
@@ -86,7 +113,7 @@ async function loadLive(silent = false) {
   } catch (e: any) {
     if (!silent) {
       live.value = []
-      err.value = e?.response?.data?.detail || e.message
+      err.value = e?.message
     }
   } finally {
     if (!silent) loading.value = false
@@ -128,7 +155,7 @@ async function viewSnapshot(t: string) {
   try {
     await apply(await api.hotRankHistory(t))
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }
@@ -158,7 +185,7 @@ async function loadEvolution() {
     evStocks.value = withData.map((s) => ({ code: s.code, name: s.name, latest: s.latest }))
     evRanks.value = withData.map((s) => s.data)
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     evLoading.value = false
   }
@@ -428,7 +455,6 @@ const evOption = computed(() => (evMode.value === 'line' ? evLineOption.value : 
 onMounted(async () => {
   await Promise.all([loadLive(), loadSnapshots()])
   loadEvolution()
-  loadWatchlist()
 })
 
 async function silentRefresh() {
@@ -447,36 +473,29 @@ async function silentRefresh() {
 usePoll(silentRefresh, { interval: 5 * 60_000, mode: 'interval', immediate: false })
 
 // ---- 自选（热榜侧快捷关注）----
-async function loadWatchlist() {
-  if (!isAdmin.value) {
-    watchlist.value = []
-    return
-  }
-  try {
-    const r = await api.watchlistGet()
-    watchlist.value = r.items
-  } catch {
-    // 忽略
-  }
-}
-
-function addWlFromRow(row: HotRankRow) {
-  api.watchlistAdd(row.code, row.name || '').then(() => loadWatchlist())
-}
-
-function wlInWatchlist(code: string) {
-  return watchlist.value.some((i) => i.code === code)
-}
 </script>
 
 <template>
   <div>
     <div class="flex between center wrap">
       <div>
-        <h1 class="page-title">全网热榜</h1>
+        <div class="hr-title-row">
+          <h1 class="page-title">全网热榜</h1>
+          <button
+            type="button"
+            class="ghost sm hr-heat-btn"
+            @click="showHeatList ? backToHotRank() : openHeatList()"
+          >{{ showHeatList ? '← 切回全网热榜' : '查看全网热度列表' }}</button>
+          <button
+            v-if="showHeatList"
+            type="button"
+            class="ghost sm hr-heat-btn"
+            @click="openHeatInNewWindow"
+          >新窗口打开 ↗</button>
+        </div>
         <div class="page-sub">同花顺 / 东方财富 / 淘股吧 热股榜 · 每25分钟快照 · 每5分钟自动刷新</div>
       </div>
-      <div class="toolbar" style="margin: 0">
+      <div v-if="!showHeatList" class="toolbar" style="margin: 0">
         <div class="hr-slider">
           <span class="muted" style="font-size: 11px; white-space: nowrap">近{{ spanDays }}天</span>
           <input
@@ -496,7 +515,19 @@ function wlInWatchlist(code: string) {
       </div>
     </div>
 
-    <div v-if="err" class="panel mb16" style="border-color: var(--danger); padding: 10px 14px; font-size: 13px">
+    <div v-if="showHeatList" class="hr-heat-frame-wrap">
+      <div class="hr-heat-tip muted">页面通过本站同源代理加载；若长时间无法显示，可点击右上角「新窗口打开」。</div>
+      <iframe
+        :src="HEAT_LIST_IFRAME_SRC"
+        class="hr-heat-frame"
+        title="全网热度列表"
+        loading="eager"
+        referrerpolicy="strict-origin-when-cross-origin"
+      />
+    </div>
+
+    <template v-else>
+    <div v-if="err.trim()" class="panel mb16" style="border-color: var(--danger); padding: 10px 14px; font-size: 13px">
       <span class="up">提示：</span>{{ err }}
     </div>
 
@@ -547,13 +578,13 @@ function wlInWatchlist(code: string) {
                       @click.stop="klineModal = { code: row.code, name: row.name || '' }"
                     >{{ row.code }}</span>
                     <button
-                      v-if="isAdmin && !wlInWatchlist(row.code)"
-                      class="ghost wl-plus"
-                      style="margin-left: 6px"
-                      title="加入自选"
+                      v-if="isAdmin"
+                      class="ghost wl-mini"
+                      :class="{ on: wl.isAdded(row.code) }"
+                      :disabled="wl.isPending(row.code)"
+                      :title="wl.isAdded(row.code) ? '再点一次移出自选' : '加入自选观察'"
                       @click.stop="addWlFromRow(row)"
-                    >＋关注</button>
-                    <span v-else-if="isAdmin && wlInWatchlist(row.code)" class="muted wl-plus-done" style="margin-left: 6px">已关注</span>
+                    >{{ wl.labelFor(row.code) }}</button>
                     <span
                       v-if="row.rank_delta != null"
                     class="hr-delta"
@@ -656,10 +687,47 @@ function wlInWatchlist(code: string) {
       @close="klineModal = null"
     />
     <EmChartModal :show="!!modal" :code="modal?.code ?? ''" :name="modal?.name" wide @close="closeModal" />
+    </template>
   </div>
 </template>
 
 <style scoped>
+.hr-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.hr-heat-btn {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+.hr-heat-frame-wrap {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 150px);
+  min-height: 560px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #fff;
+}
+.hr-heat-tip {
+  flex-shrink: 0;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-soft);
+}
+.hr-heat-frame {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+}
 .clickable-row {
   cursor: pointer;
 }
@@ -757,11 +825,15 @@ function wlInWatchlist(code: string) {
   color: var(--accent, #58a6ff);
 }
 
-.wl-plus {
+.wl-mini {
+  margin-left: 6px;
   padding: 1px 8px;
   font-size: 11px;
 }
-.wl-plus-done {
-  font-size: 11px;
+.wl-mini.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
 }
+.wl-mini:disabled { opacity: 0.5; cursor: default; }
 </style>

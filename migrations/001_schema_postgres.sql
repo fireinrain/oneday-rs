@@ -228,6 +228,9 @@ CREATE TABLE IF NOT EXISTS "track_pool" (
   "entry_score" DOUBLE PRECISION,
   "entry_price" DOUBLE PRECISION,
   "entry_stop" DOUBLE PRECISION,
+  "latest_raw" DOUBLE PRECISION,
+  "entry_raw" DOUBLE PRECISION,
+  "entry_stop_raw" DOUBLE PRECISION,
   "entry_confirm" TEXT,
   "exit_date" TEXT,
   "exit_reason" TEXT,
@@ -306,6 +309,7 @@ CREATE TABLE IF NOT EXISTS "portfolio_position" (
   "avg_cost" DOUBLE PRECISION NOT NULL,
   "last_price" DOUBLE PRECISION,
   "last_date" TEXT,
+  "frac_shares" DOUBLE PRECISION DEFAULT 0,
   PRIMARY KEY ("id"),
   CONSTRAINT "uq_portfolio_position_pid_code" UNIQUE ("portfolio_id", "code")
 );
@@ -590,6 +594,7 @@ CREATE TABLE IF NOT EXISTS "nt_history_cost" (
   "total_shares" DOUBLE PRECISION,
   "first_buy_date" VARCHAR(16),
   "calc_date" VARCHAR(32),
+  "basis_date" VARCHAR(16),
   CONSTRAINT "uq_nt_hist_cost_key" UNIQUE ("ts_code", "holder_name")
 );
 
@@ -741,3 +746,75 @@ CREATE INDEX IF NOT EXISTS "idx_auth_session_user" ON "auth_session" ("user_id")
 CREATE INDEX IF NOT EXISTS "idx_call_auction_code_date" ON "call_auction_snapshot" ("code", "date");
 CREATE INDEX IF NOT EXISTS "idx_cb_volume_code_date" ON "cb_volume_pool" ("code", "date");
 CREATE INDEX IF NOT EXISTS "idx_cls_industry_snap_ts" ON "cls_industry_board_snapshot" ("snap_ts");
+
+CREATE TABLE IF NOT EXISTS "adj_factor" (
+  "code" VARCHAR(64) NOT NULL,
+  "date" VARCHAR(8) NOT NULL,
+  "factor" DOUBLE PRECISION NOT NULL,
+  "source" VARCHAR(16),
+  "updated_at" VARCHAR(32),
+  PRIMARY KEY ("code", "date")
+);
+
+CREATE TABLE IF NOT EXISTS "wencai_favorite" (
+  "id" BIGSERIAL NOT NULL,
+  "user_id" BIGINT NOT NULL DEFAULT 0,
+  "question" TEXT NOT NULL,
+  "query_type" VARCHAR(16) NOT NULL DEFAULT 'stock',
+  "question_hash" VARCHAR(64) NOT NULL,
+  "note" VARCHAR(200),
+  "created_at" VARCHAR(64) NOT NULL,
+  PRIMARY KEY ("id"),
+  CONSTRAINT "uq_wencai_favorite" UNIQUE ("user_id", "question_hash")
+);
+CREATE INDEX IF NOT EXISTS idx_wencai_favorite_user ON wencai_favorite(user_id);
+CREATE TABLE IF NOT EXISTS "wencai_subscription" (
+  "id" BIGSERIAL NOT NULL,
+  "user_id" BIGINT NOT NULL DEFAULT 0,
+  "name" VARCHAR(120) NOT NULL DEFAULT '',
+  "question" TEXT NOT NULL,
+  "query_type" VARCHAR(16) NOT NULL DEFAULT 'stock',
+  "question_hash" VARCHAR(64) NOT NULL,
+  "enabled" BIGINT NOT NULL DEFAULT 1,
+  "last_run_date" VARCHAR(16),
+  "last_status" VARCHAR(24),
+  "last_message" TEXT,
+  "last_row_count" BIGINT NOT NULL DEFAULT 0,
+  "created_at" VARCHAR(64) NOT NULL,
+  "updated_at" VARCHAR(64) NOT NULL,
+  PRIMARY KEY ("id"),
+  CONSTRAINT "uq_wencai_subscription" UNIQUE ("user_id", "question_hash")
+);
+CREATE INDEX IF NOT EXISTS idx_wencai_subscription_enabled ON wencai_subscription(enabled);
+CREATE TABLE IF NOT EXISTS "wencai_subscription_run" (
+  "id" BIGSERIAL NOT NULL,
+  "subscription_id" BIGINT NOT NULL,
+  "trade_date" VARCHAR(16) NOT NULL,
+  "question" TEXT NOT NULL,
+  "query_type" VARCHAR(16) NOT NULL DEFAULT 'stock',
+  "status" VARCHAR(24) NOT NULL,
+  "row_count" BIGINT NOT NULL DEFAULT 0,
+  "picked_count" BIGINT NOT NULL DEFAULT 0,
+  "attempts" BIGINT NOT NULL DEFAULT 0,
+  "message" TEXT,
+  "started_at" VARCHAR(64),
+  "finished_at" VARCHAR(64),
+  PRIMARY KEY ("id"),
+  CONSTRAINT "uq_wencai_subscription_run" UNIQUE ("subscription_id", "trade_date")
+);
+CREATE INDEX IF NOT EXISTS idx_wencai_subscription_run_date ON wencai_subscription_run(trade_date);
+CREATE TABLE IF NOT EXISTS "wencai_subscription_pick" (
+  "id" BIGSERIAL NOT NULL,
+  "run_id" BIGINT NOT NULL,
+  "subscription_id" BIGINT NOT NULL,
+  "trade_date" VARCHAR(16) NOT NULL,
+  "code" VARCHAR(16) NOT NULL,
+  "name" VARCHAR(120) NOT NULL DEFAULT '',
+  "pick_price" DOUBLE PRECISION,
+  "change_pct" DOUBLE PRECISION,
+  "extra_json" TEXT,
+  "created_at" VARCHAR(64) NOT NULL,
+  PRIMARY KEY ("id"),
+  CONSTRAINT "uq_wencai_subscription_pick" UNIQUE ("run_id", "code")
+);
+CREATE INDEX IF NOT EXISTS idx_wencai_subscription_pick_sub ON wencai_subscription_pick(subscription_id, trade_date);

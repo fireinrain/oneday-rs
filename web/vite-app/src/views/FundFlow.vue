@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   api,
   type FFRow,
@@ -19,6 +19,8 @@ import { isAdmin } from '../auth'
 import { usePalette } from '../theme'
 import { usePoll } from '../composables/usePoll'
 import { useLatest } from '../composables/useLatest'
+import { marketTrendAlert, trendNoteOf, clearTrendNotes, type TrendPing } from '../alerts/localAlerts'
+import { curveSlope, slopeFalling, slopeStrength } from '../alerts/slope'
 
 const c = usePalette()
 
@@ -83,7 +85,7 @@ async function openRankHistory(board: 'amount' | 'cyb', code: string, name: stri
     if (r.error) histRankErr.value = r.error
   } catch (e: any) {
     if (!histRankReq.isCurrent(ticket)) return
-    histRankErr.value = e?.response?.data?.detail || e.message
+    histRankErr.value = e?.message
   } finally {
     if (histRankReq.isCurrent(ticket)) histRankLoading.value = false
   }
@@ -184,7 +186,7 @@ async function openRankHist(board: 'amount' | 'cyb') {
   try {
     rankHistDays.value = await api.ffRankDays(board)
   } catch (e: any) {
-    rankHistErr.value = e?.response?.data?.detail || e.message
+    rankHistErr.value = e?.message
     return
   }
   if (!rankHistDays.value.length) return
@@ -206,7 +208,7 @@ async function loadRankHist(date: string) {
   } catch (e: any) {
     if (!rankHistReq.isCurrent(ticket)) return
     rankHistRows.value = []
-    rankHistErr.value = e?.response?.data?.detail || e.message
+    rankHistErr.value = e?.message
   } finally {
     if (rankHistReq.isCurrent(ticket)) rankHistLoading.value = false
   }
@@ -221,7 +223,7 @@ async function loadCyb() {
     cybAsof.value = res.asof || '09-30'
     if (res.error) cybErr.value = res.error
   } catch (e: any) {
-    cybErr.value = e?.response?.data?.detail || e.message
+    cybErr.value = e?.message
   } finally {
     cybLoading.value = false
   }
@@ -237,7 +239,7 @@ async function loadMarketAmount() {
     marketSource.value = res.source || ''
     if (res.error) marketErr.value = res.error
   } catch (e: any) {
-    marketErr.value = e?.response?.data?.detail || e.message
+    marketErr.value = e?.message
   } finally {
     marketLoading.value = false
   }
@@ -257,7 +259,7 @@ async function loadAll() {
     else rows.value = []
     if (selCode.value) await loadHistory()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }
@@ -281,7 +283,7 @@ async function loadBoard() {
   } catch (e: any) {
     if (!boardReq.isCurrent(ticket)) return
     rows.value = []
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     if (boardReq.isCurrent(ticket)) loading.value = false
   }
@@ -293,7 +295,7 @@ async function fetchNow() {
     await api.ffFetch()
     await loadAll()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     fetching.value = false
   }
@@ -353,9 +355,51 @@ async function loadRealtime() {
   try {
     rt.value = await api.ffRealtime()
     rtErr.value = ''
+    checkFundTrend()
   } catch (e: any) {
-    rtErr.value = e?.response?.data?.detail || e.message
+    rtErr.value = e?.message
   }
+}
+
+// ---------------------------------------------------------------- 资金走势报警
+// 主力 / 大单净流入曲线「最新一段」明显下坡 → 文字 + 语音提醒「主力出逃，注意风险」。
+// 斜率算法见 alerts/slope.ts：尾部 6 点加权线性回归 + 残差噪声校验，
+// 避免 1 分钟级别的抖动把报警刷成噪声。休市/停更数据（曲线不动）直接跳过。
+const FUND_TREND_LINES = [
+  { field: 'main' as const, key: 'fund:main', name: '主力净流入' },
+  { field: 'large' as const, key: 'fund:large', name: '大单净流入' },
+]
+
+const fundTrendNote = computed(() => trendNoteOf('fund'))
+
+onBeforeUnmount(() => clearTrendNotes(FUND_TREND_LINES.map((l) => l.key)))
+
+function checkFundTrend() {
+  if (rtStatus.value !== 'open') return
+  const rows = rt.value?.rows || []
+  if (rows.length < 4) return
+  const times = rows.map((r) => r.time.slice(11, 16))
+  const pings: TrendPing[] = []
+  for (const line of FUND_TREND_LINES) {
+    const vals = rows.map((r) => r[line.field])
+    const s = curveSlope(vals, times, { window: 5 })
+    const falling = slopeFalling(s)
+    if (falling) {
+      const strength = slopeStrength(s.norm)
+      const delta = s.delta / 1e8
+      pings.push({
+        key: line.key,
+        name: line.name,
+        falling: true,
+        strength,
+        value: s.last == null ? null : +(s.last / 1e8).toFixed(2),
+        detail: `近 ${s.n} 分钟${delta >= 0 ? '增加' : '回落'} ${delta.toFixed(2)} 亿`,
+      })
+    } else {
+      pings.push({ key: line.key, name: line.name, falling: false, strength: 0, value: null, detail: '' })
+    }
+  }
+  marketTrendAlert('fund', pings)
 }
 
 // 动态间隔（盘中快、收盘慢）必须用递归 setTimeout，setInterval 改不了周期；
@@ -498,7 +542,14 @@ const rtOption = computed(() => {
     yAxis: {
       type: 'value',
       splitLine: { lineStyle: { color: c.split } },
-      axisLabel: { color: c.text, formatter: (v: number) => (v === 0 ? '0' : `${(v / 1e8).toFixed(0)}亿`) },
+      // 系列数据已换算为「亿」，纵轴直接按亿显示，避免再次除以 1e8 变成 0亿/-0亿
+      axisLabel: {
+        color: c.text,
+        formatter: (v: number) => {
+          const n = Math.abs(v) < 0.05 ? 0 : v
+          return `${Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(1)}亿`
+        },
+      },
     },
     series: [
       {
@@ -758,6 +809,9 @@ yAxis: [
           <span v-if="rtErr" class="up" style="font-size: 12px">{{ rtErr }}</span>
         </div>
       </div>
+      <div v-if="fundTrendNote.trim()" class="trend-banner down">
+        {{ fundTrendNote }}
+      </div>
       <EChart v-if="rt && rt.rows.length" :option="rtOption" height="320px" />
       <p v-else class="muted" style="padding: 10px 0 4px; font-size: 13px">
         当前暂无分时数据（非交易时段或数据源未返回）。
@@ -817,7 +871,7 @@ yAxis: [
       </span>
     </div>
 
-    <div v-if="err" class="panel mb16" style="border-color: #f85149; padding: 10px 14px; font-size: 13px">
+    <div v-if="err.trim()" class="panel mb16" style="border-color: #f85149; padding: 10px 14px; font-size: 13px">
       <span class="up">提示：</span>{{ err }}
     </div>
 

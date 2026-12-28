@@ -297,6 +297,7 @@ CREATE TABLE IF NOT EXISTS portfolio_position (
 	avg_cost FLOAT NOT NULL, 
 	last_price FLOAT, 
 	last_date VARCHAR, 
+	frac_shares REAL DEFAULT 0, 
 	PRIMARY KEY (id), 
 	CONSTRAINT uq_portfolio_position_pid_code UNIQUE (portfolio_id, code)
 );
@@ -570,6 +571,7 @@ CREATE TABLE IF NOT EXISTS nt_history_cost (
 	total_shares FLOAT, 
 	first_buy_date VARCHAR(16), 
 	calc_date VARCHAR(32), 
+	basis_date VARCHAR(16), 
 	CONSTRAINT uq_nt_hist_cost_key UNIQUE (ts_code, holder_name)
 );
 
@@ -747,3 +749,74 @@ CREATE TABLE IF NOT EXISTS call_auction_daily_stat (
 	total_vol FLOAT, 
 	PRIMARY KEY (date)
 );
+
+CREATE TABLE IF NOT EXISTS adj_factor (
+	code VARCHAR(64) NOT NULL,
+	date VARCHAR(8) NOT NULL,
+	factor REAL NOT NULL,
+	source VARCHAR(16),
+	updated_at VARCHAR(32),
+	PRIMARY KEY (code, date)
+);
+
+CREATE TABLE IF NOT EXISTS wencai_favorite (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id INTEGER NOT NULL DEFAULT 0,
+	question TEXT NOT NULL,
+	query_type VARCHAR(16) NOT NULL DEFAULT 'stock',
+	question_hash VARCHAR(64) NOT NULL,
+	note VARCHAR(200),
+	created_at VARCHAR(64) NOT NULL,
+	CONSTRAINT uq_wencai_favorite UNIQUE (user_id, question_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_wencai_favorite_user ON wencai_favorite(user_id);
+
+CREATE TABLE IF NOT EXISTS wencai_subscription (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id INTEGER NOT NULL DEFAULT 0,
+	name VARCHAR(120) NOT NULL DEFAULT '',
+	question TEXT NOT NULL,
+	query_type VARCHAR(16) NOT NULL DEFAULT 'stock',
+	question_hash VARCHAR(64) NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	last_run_date VARCHAR(16),
+	last_status VARCHAR(24),
+	last_message TEXT,
+	last_row_count INTEGER NOT NULL DEFAULT 0,
+	created_at VARCHAR(64) NOT NULL,
+	updated_at VARCHAR(64) NOT NULL,
+	CONSTRAINT uq_wencai_subscription UNIQUE (user_id, question_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_wencai_subscription_enabled ON wencai_subscription(enabled);
+
+CREATE TABLE IF NOT EXISTS wencai_subscription_run (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	subscription_id INTEGER NOT NULL,
+	trade_date VARCHAR(16) NOT NULL,
+	question TEXT NOT NULL,
+	query_type VARCHAR(16) NOT NULL DEFAULT 'stock',
+	status VARCHAR(24) NOT NULL,
+	row_count INTEGER NOT NULL DEFAULT 0,
+	picked_count INTEGER NOT NULL DEFAULT 0,
+	attempts INTEGER NOT NULL DEFAULT 0,
+	message TEXT,
+	started_at VARCHAR(64),
+	finished_at VARCHAR(64),
+	CONSTRAINT uq_wencai_subscription_run UNIQUE (subscription_id, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_wencai_subscription_run_date ON wencai_subscription_run(trade_date);
+
+CREATE TABLE IF NOT EXISTS wencai_subscription_pick (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id INTEGER NOT NULL,
+	subscription_id INTEGER NOT NULL,
+	trade_date VARCHAR(16) NOT NULL,
+	code VARCHAR(16) NOT NULL,
+	name VARCHAR(120) NOT NULL DEFAULT '',
+	pick_price REAL,
+	change_pct REAL,
+	extra_json TEXT,
+	created_at VARCHAR(64) NOT NULL,
+	CONSTRAINT uq_wencai_subscription_pick UNIQUE (run_id, code)
+);
+CREATE INDEX IF NOT EXISTS idx_wencai_subscription_pick_sub ON wencai_subscription_pick(subscription_id, trade_date);

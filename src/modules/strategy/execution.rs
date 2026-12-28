@@ -39,11 +39,22 @@ pub fn is_sealed_limit_up(
     entry: Option<f64>,
     limit_pct: Option<f64>,
 ) -> bool {
+    is_sealed_limit_up_ref(k, entry, limit_pct, None)
+}
+
+/// 支持除权参考价 `ref_close` 的封板判定（基准价优先 ref_close）。
+pub fn is_sealed_limit_up_ref(
+    k: &Map<String, Value>,
+    entry: Option<f64>,
+    limit_pct: Option<f64>,
+    ref_close: Option<f64>,
+) -> bool {
     let lp = match limit_pct {
         Some(v) if v != 0.0 => v,
         _ => return false,
     };
-    let e = match entry {
+    let base = ref_close.or(entry);
+    let e = match base {
         Some(v) if v != 0.0 => v,
         _ => return false,
     };
@@ -72,7 +83,16 @@ pub fn is_gap_through_stop(k: &Map<String, Value>, entry: f64, stop_pct: f64) ->
 
 /// 买入成交价；不可成交（封死涨停/开盘即涨停）返回 None。
 pub fn buy_fill_price(k: &Map<String, Value>, entry: f64, limit_pct: Option<f64>) -> Option<f64> {
-    if is_sealed_limit_up(k, Some(entry), limit_pct) {
+    buy_fill_price_ref(k, entry, limit_pct, None)
+}
+
+pub fn buy_fill_price_ref(
+    k: &Map<String, Value>,
+    entry: f64,
+    limit_pct: Option<f64>,
+    ref_close: Option<f64>,
+) -> Option<f64> {
+    if is_sealed_limit_up_ref(k, Some(entry), limit_pct, ref_close) {
         return None;
     }
     let o = raw_f64(k, "open")?;
@@ -80,8 +100,9 @@ pub fn buy_fill_price(k: &Map<String, Value>, entry: f64, limit_pct: Option<f64>
         return None;
     }
     if let Some(lp) = limit_pct {
-        if entry > 0.0 {
-            let cap = entry * (1.0 + lp / 100.0);
+        let base = ref_close.unwrap_or(entry);
+        if base > 0.0 {
+            let cap = base * (1.0 + lp / 100.0);
             if o >= cap - 1e-6 {
                 return None;
             }

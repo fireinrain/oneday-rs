@@ -348,6 +348,82 @@ pub async fn capture(state: &AppState, date_: Option<&str>, force: bool) -> AppR
 }
 
 /// 采集结果落库/汇总/缓存（`capture` 的纯数据部分，供单元测试注入行情夹具）。
+/// 用本地复权因子二次校验竞价昨收（仅除权日且偏差 > 0.011 时修正）。
+async fn verify_pre_close(state: &AppState, rows: &mut [RowMap], d: &str) -> usize {
+    let codes: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.get("code").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    if codes.is_empty() {
+        return 0;
+    }
+    let series_map = match crate::store::load_factor_series(&state.db, &codes).await {
+        Ok(m) => m,
+        Err(_) => return 0,
+    };
+    let prev_map = match crate::store::prev_raw_bars(&state.db, &codes, d).await {
+        Ok(m) => m,
+        Err(_) => return 0,
+    };
+    let mut fixed = 0usize;
+    for r in rows.iter_mut() {
+        let code = match r.get("code").and_then(Value::as_str) {
+            Some(c) => c.to_string(),
+            None => continue,
+        };
+        let Some(prev) = prev_map.get(&code) else {
+            continue;
+        };
+        let prev_close = prev
+            .get("close")
+            .and_then(Value::as_f64)
+            .filter(|v| *v != 0.0);
+        let quoted = r
+            .get("pre_close")
+            .and_then(Value::as_f64)
+            .filter(|v| *v != 0.0);
+        let (Some(prev_close), Some(quoted)) = (prev_close, quoted) else {
+            continue;
+        };
+        let Some(series) = series_map.get(&code) else {
+            continue;
+        };
+        if series.is_empty() {
+            continue;
+        }
+        let prev_date = prev
+            .get("date")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let f_prev = series.at(&prev_date);
+        let f_cur = series.at(d);
+        if f_cur <= f_prev + 1e-9 {
+            continue;
+        }
+        let Some(expected) =
+            crate::adjust::reference_prev_close(Some(prev_close), &prev_date, d, series)
+        else {
+            continue;
+        };
+        if (expected - quoted).abs() <= 0.011 {
+            continue;
+        }
+        r.insert("pre_close".into(), json!(expected));
+        if let Some(op) = r.get("open").and_then(Value::as_f64).filter(|v| *v != 0.0) {
+            r.insert(
+                "gap_pct".into(),
+                json!(crate::modules::common::py_round(
+                    (op / expected - 1.0) * 100.0,
+                    2
+                )),
+            );
+        }
+        fixed += 1;
+    }
+    fixed
+}
+
 async fn capture_apply(
     state: &AppState,
     d: &str,
@@ -359,6 +435,7 @@ async fn capture_apply(
 ) -> AppResult<Value> {
     let fetched = raw.len();
     let (mut kept, stale, outside) = filter_kept(raw, d, QUOTE_HM);
+    let pre_close_fixed = verify_pre_close(state, &mut kept, d).await;
 
     // 自由流通市值 = 自由流通股本 × 竞价价；缺股本的票留 None。
     let ffs = if kept.is_empty() {
@@ -404,6 +481,7 @@ async fn capture_apply(
         "outside_window": outside,
         "dead_batches": dead.len(),
         "free_float_mv": n_ffmv,
+        "pre_close_fixed": pre_close_fixed,
         "fetch_sec": crate::modules::common::py_round(started.elapsed().as_secs_f64(), 1),
         "ts_min": stamps.first().cloned(),
         "ts_max": stamps.last().cloned(),

@@ -150,7 +150,82 @@ async fn repair_status(State(state): State<AppState>) -> AppResult<Json<Value>> 
 }
 
 const HIST_COLS: &str =
-    "ts_code, holder_name, hist_cost, total_invest, total_shares, first_buy_date, calc_date";
+    "ts_code, holder_name, hist_cost, total_invest, total_shares, first_buy_date, calc_date, basis_date";
+
+pub async fn nt_kline_mode(state: &AppState) -> String {
+    if let Ok(Some(v)) = db::get_meta(&state.db, "nt_kline_price_mode").await {
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    let has = db::exists(&state.db, "SELECT 1 FROM nt_market_data LIMIT 1", &[])
+        .await
+        .unwrap_or(false);
+    if has {
+        "legacy_qfq".into()
+    } else {
+        "raw".into()
+    }
+}
+
+pub async fn init_nt_kline_mode(state: &AppState) {
+    if let Ok(Some(v)) = db::get_meta(&state.db, "nt_kline_price_mode").await {
+        if !v.is_empty() {
+            return;
+        }
+    }
+    let mode = nt_kline_mode(state).await;
+    let _ = db::set_meta(&state.db, "nt_kline_price_mode", &mode).await;
+}
+
+async fn series_for_code(state: &AppState, ts_code: &str) -> crate::adjust::FactorSeries {
+    let code6 = ts_code.split('.').next().unwrap_or(ts_code);
+    crate::store::load_factor_series(&state.db, &[code6.to_string()])
+        .await
+        .ok()
+        .and_then(|mut m| m.remove(code6))
+        .unwrap_or_default()
+}
+
+async fn attach_hist_cost_latest(
+    rows: Vec<crate::db::RowMap>,
+    series: &crate::adjust::FactorSeries,
+) -> Vec<Value> {
+    let latest = if series.latest() == 0.0 {
+        1.0
+    } else {
+        series.latest()
+    };
+    rows.into_iter()
+        .map(|mut r| {
+            let basis = r
+                .get("basis_date")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| r.get("calc_date").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string();
+            let hc = match r.get("hist_cost") {
+                Some(Value::Number(n)) => n.as_f64().filter(|f| f.is_finite()),
+                Some(Value::String(s)) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+                _ => None,
+            };
+            let val = hc.map(|h| {
+                let ratio = if basis.is_empty() {
+                    1.0
+                } else {
+                    series.at(&basis) / latest
+                };
+                crate::modules::common::py_round(h * ratio, 4)
+            });
+            r.insert(
+                "hist_cost_latest".into(),
+                val.map(Value::from).unwrap_or(Value::Null),
+            );
+            Value::Object(r)
+        })
+        .collect()
+}
 
 async fn stock_detail(state: &AppState, code: &str) -> AppResult<Value> {
     let positions = db::fetch_all(
@@ -169,19 +244,78 @@ async fn stock_detail(state: &AppState, code: &str) -> AppResult<Value> {
     let start = (crate::time::now_cn().date_naive() - chrono::Duration::days(1095))
         .format("%Y%m%d")
         .to_string();
-    let klines = db::fetch_all(
+    let raw_klines = db::fetch_all(
         &state.db,
         "SELECT trade_date, open, high, low, close, volume, amount FROM nt_market_data \
          WHERE ts_code = ? AND trade_date >= ? ORDER BY trade_date",
-        &[DbVal::text(code), DbVal::Text(start)],
+        &[DbVal::text(code), DbVal::Text(start.clone())],
     )
     .await?;
-    let history_costs = db::fetch_all(
+    let series = series_for_code(state, code).await;
+    let anchor = series.latest();
+    let prev = db::fetch_one(
+        &state.db,
+        "SELECT trade_date, close FROM nt_market_data WHERE ts_code = ? AND trade_date < ? ORDER BY trade_date DESC LIMIT 1",
+        &[DbVal::text(code), DbVal::Text(start)],
+    ).await?;
+    let mut prev_date = prev
+        .as_ref()
+        .and_then(|p| p.get("trade_date").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    let mut prev_close = prev
+        .as_ref()
+        .and_then(|p| p.get("close").and_then(Value::as_f64));
+    let mut klines: Vec<Value> = Vec::new();
+    for r in raw_klines {
+        let d = r
+            .get("trade_date")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let f = series.at(&d);
+        let mut out = serde_json::Map::new();
+        out.insert("trade_date".into(), json!(d));
+        for col in ["open", "high", "low", "close"] {
+            let raw_v = r.get(col).and_then(Value::as_f64);
+            let adj_v = raw_v.map(|v| {
+                let p = if anchor != 0.0 { v * f / anchor } else { v };
+                crate::adjust::round_price(Some(p)).unwrap_or(p)
+            });
+            out.insert(col.into(), adj_v.map(Value::from).unwrap_or(Value::Null));
+        }
+        out.insert(
+            "volume".into(),
+            r.get("volume").cloned().unwrap_or(Value::Null),
+        );
+        out.insert(
+            "amount".into(),
+            r.get("amount").cloned().unwrap_or(Value::Null),
+        );
+        for col in ["open", "high", "low", "close"] {
+            out.insert(
+                format!("raw_{col}"),
+                r.get(col).cloned().unwrap_or(Value::Null),
+            );
+        }
+        let ref_close = crate::adjust::reference_prev_close(prev_close, &prev_date, &d, &series);
+        let pct = crate::adjust::pct_vs_ref(r.get("close").and_then(Value::as_f64), ref_close);
+        out.insert(
+            "ref_close".into(),
+            ref_close.map(Value::from).unwrap_or(Value::Null),
+        );
+        out.insert("pct".into(), pct.map(Value::from).unwrap_or(Value::Null));
+        prev_date = d;
+        prev_close = r.get("close").and_then(Value::as_f64);
+        klines.push(Value::Object(out));
+    }
+    let history_rows = db::fetch_all(
         &state.db,
         &format!("SELECT {HIST_COLS} FROM nt_history_cost WHERE ts_code = ? ORDER BY holder_name"),
         &[DbVal::text(code)],
     )
     .await?;
+    let history_costs = attach_hist_cost_latest(history_rows, &series).await;
     Ok(json!({
         "positions": positions,
         "fundamentals": fundamentals.unwrap_or_default(),
@@ -216,8 +350,9 @@ async fn history_costs(
     )
     .await
     .unwrap_or_default();
+    let series = series_for_code(&state, &ts_code).await;
     Ok(success(json!({
-        "costs": rows.into_iter().map(Value::Object).collect::<Vec<_>>()
+        "costs": attach_hist_cost_latest(rows, &series).await
     })))
 }
 

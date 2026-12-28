@@ -213,15 +213,35 @@ async fn trade(
                 "现金不足：需 {total_cost:.2}，可用 {cash:.2}"
             )));
         }
-        let old_shares = pos.as_ref().map(|p| row_i(p, "shares")).unwrap_or(0);
-        let old_cost = pos.as_ref().map(|p| row_f(p, "avg_cost")).unwrap_or(0.0);
-        let new_shares = old_shares + shares;
-        let avg_cost = if new_shares != 0 {
-            service::round4((old_cost * old_shares as f64 + amount + fee) / new_shares as f64)
+        let mut pos_adj = pos.clone();
+        if let Some(p) = pos_adj.as_mut() {
+            if !row_s(p, "last_date").is_empty() || !row_s(p, "last_date").is_empty() {
+                let last_d = row_s(p, "last_date");
+                if !last_d.is_empty() && date > last_d {
+                    let sm = service::series_of(&state, std::slice::from_ref(&code)).await;
+                    service::adjust_position_shares(&state, pid, p, &date, sm.get(&code)).await?;
+                }
+            }
+        }
+        let old_eff = pos_adj
+            .as_ref()
+            .map(service::effective_shares)
+            .unwrap_or(0.0);
+        let old_cost = pos_adj
+            .as_ref()
+            .map(|p| row_f(p, "avg_cost"))
+            .unwrap_or(0.0);
+        let new_eff = old_eff + shares as f64;
+        let (new_shares, new_frac) = service::split_effective(new_eff);
+        let avg_cost = if new_eff != 0.0 {
+            service::round4((old_cost * old_eff + amount + fee) / new_eff)
         } else {
             price
         };
-        pstore::upsert_position(&state, pid, &code, &name, kind, new_shares, avg_cost).await?;
+        pstore::upsert_position(
+            &state, pid, &code, &name, kind, new_shares, avg_cost, new_frac,
+        )
+        .await?;
         pstore::update_portfolio(
             &state,
             pid,
@@ -229,25 +249,34 @@ async fn trade(
         )
         .await?;
     } else {
-        let pos_shares = pos.as_ref().map(|p| row_i(p, "shares")).unwrap_or(0);
-        let Some(pos) = pos.clone() else {
+        let mut pos_adj = pos.clone();
+        if let Some(p) = pos_adj.as_mut() {
+            let last_d = row_s(p, "last_date");
+            if !last_d.is_empty() && date > last_d {
+                let sm = service::series_of(&state, std::slice::from_ref(&code)).await;
+                service::adjust_position_shares(&state, pid, p, &date, sm.get(&code)).await?;
+            }
+        }
+        let Some(pos) = pos_adj.clone() else {
             return Err(AppError::bad_request(format!(
-                "持仓不足：当前 0 股/份，需卖出 {shares}"
+                "持仓不足：当前 0.00 股/份（含红利再投小数份额），需卖出 {shares}"
             )));
         };
-        if pos_shares < shares {
+        let eff = service::effective_shares(&pos);
+        if eff + 1e-9 < shares as f64 {
             return Err(AppError::bad_request(format!(
-                "持仓不足：当前 {pos_shares} 股/份，需卖出 {shares}"
+                "持仓不足：当前 {eff:.2} 股/份（含红利再投小数份额），需卖出 {shares}"
             )));
         }
         let proceeds = service::round2(amount - fee);
         let pnl = service::round2(
             proceeds - pos.get("avg_cost").and_then(Value::as_f64).unwrap_or(0.0) * shares as f64,
         );
-        let remain = pos_shares - shares;
-        if remain == 0 {
+        let remain_eff = eff - shares as f64;
+        if remain_eff <= 1e-9 {
             pstore::remove_position(&state, pid, &code).await?;
         } else {
+            let (remain_shares, remain_frac) = service::split_effective(remain_eff);
             let pname = {
                 let n = row_s(&pos, "name");
                 if n.is_empty() {
@@ -270,8 +299,9 @@ async fn trade(
                 &code,
                 &pname,
                 &pkind,
-                remain,
+                remain_shares,
                 pos.get("avg_cost").and_then(Value::as_f64).unwrap_or(0.0),
+                remain_frac,
             )
             .await?;
         }
@@ -343,12 +373,15 @@ async fn refresh(
     if pstore::get_portfolio(&state, pid).await?.is_none() {
         return Err(AppError::not_found("组合不存在"));
     }
-    for pos in pstore::get_positions(&state, pid).await? {
-        let code = row_s(&pos, "code");
+    let mut positions = pstore::get_positions(&state, pid).await?;
+    let codes: Vec<String> = positions.iter().map(|p| row_s(p, "code")).collect();
+    let sm = service::series_of(&state, &codes).await;
+    for pos in positions.iter_mut() {
+        let code = row_s(pos, "code");
         if let Some(last) = service::latest_close(&state, &code).await {
             let close = row_f(&last, "close");
             let date = row_s(&last, "date");
-            pstore::set_position_price(&state, pid, &code, Some(close), Some(&date)).await?;
+            service::update_position_price(&state, pid, pos, close, &date, sm.get(&code)).await?;
         }
     }
     let snap = service::snapshot(&state, pid).await?;

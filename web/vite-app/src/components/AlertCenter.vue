@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 全站预警中心（纯前端）：规则与触发记录都在本机浏览器，页面上每 6s 判一次。
+// 全站预警中心（纯前端）：规则与触发记录都在本机浏览器，页面上每 5s 判一次。
 //
 // 这里只做「展示与操作」——判定、去重、存储全部在 `src/alerts/localAlerts.ts`。
 // 组件同时挂在 App.vue 上，所以任何页面都能收到未读红点、提示音与桌面通知。
@@ -20,6 +20,8 @@ import {
   marketStatus,
   notifyPermission,
   previewAlert,
+  previewFundTrend,
+  previewIndexTrend,
   requestNotifyPermission,
   ruleCodeCount,
   ruleLabel,
@@ -73,6 +75,27 @@ function toggleSetting(k: 'sound' | 'notify' | 'toast' | 'showRead' | 'voice'): 
   if (k === 'notify' && settings.value.notify) void requestNotify()
   // 打开语音时顺手念一句，省得用户还要再点一次「测试预警」
   if (k === 'voice' && settings.value.voice) runTest()
+}
+
+/** 曲线趋势报警的两路开关（资金走势 / 指数分时）。默认开，但只在明显下坡时响一次 */
+function toggleTrend(k: 'fundTrendAlert' | 'indexTrendAlert'): void {
+  saveSettings({ [k]: !settings.value[k] })
+  if (settings.value[k]) trendTest(k)
+}
+
+/** 趋势试听：显式点击不受开关限制，文案与真实播报一致 */
+function trendTest(k: 'fundTrendAlert' | 'indexTrendAlert'): void {
+  const r = k === 'fundTrendAlert' ? previewFundTrend() : previewIndexTrend()
+  if (!r.speech) {
+    testNote.value = `已播提示音；${r.reason}`
+    return
+  }
+  const who = r.voice ? `音色 ${r.voice}` : '浏览器默认音色'
+  const offs: string[] = []
+  if (!settings.value.sound) offs.push('提示音')
+  if (!settings.value.voice) offs.push('语音')
+  const tail = offs.length ? `　（${offs.join(' / ')}开关关着，真实报警不会播）` : ''
+  testNote.value = `已试听：${r.sample.name} · ${r.sample.message}（${who}）${tail}`
 }
 
 /** 「自动」时列出中文音色，让用户仍能挑具体声音；选定语言后只列该语言 */
@@ -255,14 +278,39 @@ onBeforeUnmount(() => {
           </template>
           <button class="ghost ac-mini ac-test" @click="runTest">▶ 测试预警</button>
         </div>
+
+        <!-- 曲线趋势报警：资金走势 / 指数分时，各自独立开关与试听，文案前缀不同 -->
+        <div class="ac-voice ac-trend">
+          <button
+            class="ac-toggle"
+            :class="{ on: settings.fundTrendAlert }"
+            title="资金趋势页：主力/大单净流入曲线最新一段明显下坡时提醒"
+            @click="toggleTrend('fundTrendAlert')"
+          >
+            {{ settings.fundTrendAlert ? '▼ 资金走势报警开' : '▼ 资金走势报警关' }}
+          </button>
+          <button class="ghost ac-mini ac-test" @click="trendTest('fundTrendAlert')">▶ 试听</button>
+          <button
+            class="ac-toggle"
+            :class="{ on: settings.indexTrendAlert }"
+            title="每日复盘：三大指数分时最新一段明显下坡时提醒"
+            @click="toggleTrend('indexTrendAlert')"
+          >
+            {{ settings.indexTrendAlert ? '▼ 指数分时报警开' : '▼ 指数分时报警关' }}
+          </button>
+          <button class="ghost ac-mini ac-test" @click="trendTest('indexTrendAlert')">▶ 试听</button>
+        </div>
         <div v-if="testNote" class="ac-notice ac-test-note">{{ testNote }}</div>
 
         <div class="ac-note">
-          页面打开时每 6 秒判定一次（后台标签页会被浏览器降到约 1 分钟）。
+          页面打开时每 5 秒判定一次（后台标签页会被浏览器降到约 1 分钟）。
           关闭页面 / 关掉浏览器就不再提醒——规则与记录保存在这台设备的浏览器里。
           多个标签页同时打开时只由其中一个出提醒，避免同一条条件重复响。
           语音由浏览器本机合成，中文名能否念准取决于系统里装的中文音色，预警与异动共用这套音色。
           盘口异动的播报在「盘面动态」页单独开关（以「盘口异动」开头），两类提醒互不影响。
+          资金走势 / 指数分时报警由页面数据驱动：对着资金趋势页、每日复盘页时，
+          曲线最新一段（约 5 分钟，做过平滑去噪）明显下坡才提醒一次，随后至少冷却 3 分钟，
+          文案分别以「资金走势」「指数分时」开头，关掉这两个页面就不再提醒。
         </div>
         <div v-if="notice" class="ac-notice">{{ notice }}</div>
         <div v-else class="ac-notice">
@@ -425,6 +473,13 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   padding: 0 14px 6px;
+}
+/* 趋势报警行：两个开关 + 两个试听，与语音行同样横向排布 */
+.ac-trend {
+  padding-top: 0;
+}
+.ac-trend .ac-test {
+  margin-left: 0;
 }
 .ac-select {
   max-width: 132px;

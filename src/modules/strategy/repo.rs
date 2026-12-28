@@ -13,49 +13,18 @@ use crate::store;
 
 use super::factors::py_json_dumps;
 
-/// 批量取多只票日线：`{code: {date: row}}`（400 一批，规避 SQLite 999 变量上限）。
+/// 批量取多只票日线：`{code: {date: row}}`（支持复权；400 一批）。
 pub async fn get_klines_many(
     pool: &AnyPool,
     codes: &[String],
     start: &str,
     end: &str,
+    adjust: &str,
 ) -> AppResult<HashMap<String, BTreeMap<String, RowMap>>> {
-    let mut out: HashMap<String, BTreeMap<String, RowMap>> = HashMap::new();
-    for c in codes {
-        out.entry(c.clone()).or_default();
-    }
-    if codes.is_empty() {
-        return Ok(out);
-    }
-    for batch in codes.chunks(400) {
-        let ph = vec!["?"; batch.len()].join(",");
-        let mut binds: Vec<DbVal> = batch.iter().map(DbVal::text).collect();
-        binds.push(DbVal::text(start));
-        binds.push(DbVal::text(end));
-        let rows = db::fetch_all(
-            pool,
-            &format!(
-                "SELECT * FROM daily_kline WHERE code IN ({ph}) AND date>=? AND date<=? ORDER BY code, date"
-            ),
-            &binds,
-        )
-        .await?;
-        for r in rows {
-            let (Some(code), Some(date)) = (
-                r.get("code").and_then(Value::as_str),
-                r.get("date").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            out.entry(code.to_string())
-                .or_default()
-                .insert(date.to_string(), r);
-        }
-    }
-    Ok(out)
+    crate::store::get_klines_many_adjust(pool, codes, start, end, adjust).await
 }
 
-/// 批量取多只票日线（有序列表）：`{code: [按日期升序的 row, ...]}`。
+/// 批量取多只票日线（有序列表，默认前复权；非 none 时保留 raw_* 列）。
 pub async fn get_kline_series_many(
     pool: &AnyPool,
     codes: &[String],
@@ -63,42 +32,7 @@ pub async fn get_kline_series_many(
     end: &str,
     cols: &[&str],
 ) -> AppResult<HashMap<String, Vec<RowMap>>> {
-    let want = if cols.is_empty() {
-        vec![
-            "code", "date", "open", "high", "low", "close", "volume", "amount",
-        ]
-    } else {
-        cols.to_vec()
-    };
-    let col_sql = want.join(",");
-    let mut out: HashMap<String, Vec<RowMap>> = HashMap::new();
-    for c in codes {
-        out.entry(c.clone()).or_default();
-    }
-    if codes.is_empty() {
-        return Ok(out);
-    }
-    for batch in codes.chunks(400) {
-        let ph = vec!["?"; batch.len()].join(",");
-        let mut binds: Vec<DbVal> = batch.iter().map(DbVal::text).collect();
-        binds.push(DbVal::text(start));
-        binds.push(DbVal::text(end));
-        let rows = db::fetch_all(
-            pool,
-            &format!(
-                "SELECT {col_sql} FROM daily_kline WHERE code IN ({ph}) AND date>=? AND date<=? ORDER BY code, date"
-            ),
-            &binds,
-        )
-        .await?;
-        for r in rows {
-            let Some(code) = r.get("code").and_then(Value::as_str) else {
-                continue;
-            };
-            out.entry(code.to_string()).or_default().push(r);
-        }
-    }
-    Ok(out)
+    crate::store::get_kline_series_many_adjust(pool, codes, start, end, cols, "qfq").await
 }
 
 /// 按代码批量取名称（900 一批，与 `store.stock_name_map` 一致，空名称不入表）。

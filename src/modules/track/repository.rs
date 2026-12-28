@@ -5,7 +5,7 @@ use crate::db::{self, DbVal, RowMap};
 use crate::error::AppResult;
 use crate::state::AppState;
 
-const TRACK_POOL_COLS: [&str; 35] = [
+const TRACK_POOL_COLS: [&str; 38] = [
     "code",
     "name",
     "zt_date",
@@ -35,6 +35,9 @@ const TRACK_POOL_COLS: [&str; 35] = [
     "entry_score",
     "entry_price",
     "entry_stop",
+    "latest_raw",
+    "entry_raw",
+    "entry_stop_raw",
     "entry_confirm",
     "exit_date",
     "exit_reason",

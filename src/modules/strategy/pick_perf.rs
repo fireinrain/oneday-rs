@@ -8,7 +8,7 @@ use crate::error::AppResult;
 use crate::state::AppState;
 use crate::store;
 
-use super::execution::{is_sealed_limit_up, net_pnl_pct};
+use super::execution::{is_sealed_limit_up_ref, net_pnl_pct};
 use super::factors::{classify_cycle, limit_pct, py_round, py_truthy_value, row_f64};
 use super::picker::{empty_reason_of, signals_for_date, AVOID_KEY};
 use super::registry::STRATEGIES;
@@ -368,7 +368,7 @@ pub async fn run_date(
                     .map(str::to_string)
             })
             .collect();
-        kmaps = repo::get_klines_many(&state.db, &codes, &b0, &s1).await?;
+        kmaps = repo::get_klines_many(&state.db, &codes, &b0, &s1, "hfq").await?;
 
         for &idx in &settled_idx {
             let row = &mut rows[idx];
@@ -390,10 +390,14 @@ pub async fn run_date(
             let km = kmaps.get(&code).cloned().unwrap_or_default();
             let k1 = km.get(&buy_date);
             let k2 = km.get(&sell_date);
-            let o1 = k1.and_then(|k| row_f64(k, "open"));
-            let c1 = k1.and_then(|k| row_f64(k, "close"));
-            let o2 = k2.and_then(|k| row_f64(k, "open"));
-            let c2 = k2.and_then(|k| row_f64(k, "close"));
+            let o1a = k1.and_then(|k| row_f64(k, "open"));
+            let c1a = k1.and_then(|k| row_f64(k, "close"));
+            let o2a = k2.and_then(|k| row_f64(k, "open"));
+            let c2a = k2.and_then(|k| row_f64(k, "close"));
+            let o1 = k1.and_then(|k| row_f64(k, "raw_open")).or(o1a);
+            let c1 = k1.and_then(|k| row_f64(k, "raw_close")).or(c1a);
+            let o2 = k2.and_then(|k| row_f64(k, "raw_open")).or(o2a);
+            let c2 = k2.and_then(|k| row_f64(k, "raw_close")).or(c2a);
 
             let set_val = |row: &mut RowMap, key: &str, v: Option<f64>| {
                 row.insert(key.into(), v.map(Value::from).unwrap_or(Value::Null));
@@ -402,24 +406,50 @@ pub async fn run_date(
             set_val(row, "close_1", c1);
             set_val(row, "open_2", o2);
             set_val(row, "close_2", c2);
-            set_val(row, "r_oo", pct_ret(o1, o2));
-            set_val(row, "r_oc", pct_ret(o1, c2));
-            set_val(row, "r_co", pct_ret(c1, o2));
-            set_val(row, "r_cc", pct_ret(c1, c2));
+            set_val(row, "r_oo", pct_ret(o1a, o2a));
+            set_val(row, "r_oc", pct_ret(o1a, c2a));
+            set_val(row, "r_co", pct_ret(c1a, o2a));
+            set_val(row, "r_cc", pct_ret(c1a, c2a));
 
-            let sig_close = km.get(d).and_then(|k| row_f64(k, "close"));
+            let sig_row = km.get(d);
+            let sig_close = sig_row.and_then(|k| row_f64(k, "close"));
             let name = row.get("name").and_then(Value::as_str).unwrap_or("");
+            let mut raw_k1 = RowMap::new();
+            if let Some(k) = k1 {
+                for col in ["open", "high", "low", "close"] {
+                    raw_k1.insert(
+                        col.into(),
+                        k.get(&format!("raw_{col}"))
+                            .or_else(|| k.get(col))
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    );
+                }
+            }
+            let ref_close = k1.and_then(|k| row_f64(k, "ref_close"));
+            let base_close = ref_close
+                .or_else(|| {
+                    sig_row.and_then(|k| row_f64(k, "raw_close").or_else(|| row_f64(k, "close")))
+                })
+                .or(sig_close);
             let sealed = k1
-                .map(|k| is_sealed_limit_up(k, sig_close, Some(limit_pct(&code, name))))
+                .map(|_| {
+                    is_sealed_limit_up_ref(
+                        &raw_k1,
+                        base_close,
+                        Some(limit_pct(&code, name)),
+                        ref_close,
+                    )
+                })
                 .unwrap_or(false);
             row.insert(
                 "untradable".into(),
                 Value::from(if sealed { 1i64 } else { 0i64 }),
             );
-            let n_oo = if sealed { None } else { net_pct(o1, o2) };
-            let n_oc = if sealed { None } else { net_pct(o1, c2) };
-            let n_co = if sealed { None } else { net_pct(c1, o2) };
-            let n_cc = if sealed { None } else { net_pct(c1, c2) };
+            let n_oo = if sealed { None } else { net_pct(o1a, o2a) };
+            let n_oc = if sealed { None } else { net_pct(o1a, c2a) };
+            let n_co = if sealed { None } else { net_pct(c1a, o2a) };
+            let n_cc = if sealed { None } else { net_pct(c1a, c2a) };
             set_val(row, "n_oo", n_oo);
             set_val(row, "n_oc", n_oc);
             set_val(row, "n_co", n_co);

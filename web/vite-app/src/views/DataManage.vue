@@ -21,6 +21,9 @@ const backupMsg = ref('')
 const backupProgress = ref(0)
 const backupTaskId = ref<string | null>(null)
 const backupResult = ref<{ raw: number; zip: number } | null>(null)
+// SQLite 打包的是数据库文件快照；MySQL / PostgreSQL 打包的是逻辑导出
+// （data.sql + schema.sql + manifest.json），界面据此给出不同的说明文案。
+const backupKind = ref<'snapshot' | 'logical'>('snapshot')
 const dlLoaded = ref(0)
 const dlTotal = ref(0)
 const dlSpeed = ref(0)  // bytes/s
@@ -111,16 +114,19 @@ async function backupDatabase() {
   backupMsg.value = ''
   backupProgress.value = 0
   backupResult.value = null
+  backupKind.value = 'snapshot'
   stopBackupPoll()
   try {
     const r = await api.backupStart()
     const tid: string = r.task_id
+    if (r.backup_type === 'logical') backupKind.value = 'logical'
     backupTaskId.value = tid
     // 轮询进度，完成后直接触发下载
     backupPollTimer = setInterval(async () => {
       try {
         const s = await api.backupPoll(tid)
         backupProgress.value = s.progress ?? 0
+        if (s.backup_type === 'logical') backupKind.value = 'logical'
         if (!s.finished) return
         stopBackupPoll()
         backupTaskId.value = null
@@ -174,7 +180,7 @@ async function runDaily(lightOnly: boolean) {
     dailyPoll = setInterval(async () => {
       try {
         const st = await api.backfillDailyTask(r.task_id)
-        if (st.status === 'running') return
+        if (st.status === 'running' || st.status === 'queued') return
         stopDailyPoll()
         dailyRun.value = false
         const res = st.result
@@ -666,7 +672,7 @@ const dbSizeNote = computed(() => {
         </button>
       </div>
 
-      <!-- 打包阶段：服务端快照 + 压缩，进度来自轮询 -->
+      <!-- 打包阶段：服务端打包（SQLite 快照 / MySQL·PostgreSQL 逻辑导出）+ 压缩，进度来自轮询 -->
       <div v-if="backupPhase === 'packing'" class="mt12">
         <div class="progress" style="height:6px; border-radius:3px; background:var(--muted-bg,#eee); overflow:hidden">
           <div class="progress-bar" :style="{ width: backupProgress + '%', background: 'var(--accent,#4a90d9)' }" />
@@ -697,6 +703,9 @@ const dbSizeNote = computed(() => {
         <span class="muted"> → 压缩后</span>
         <span class="accent"> {{ fmtBytes(backupResult.zip) }}</span>
         <span v-if="backupRatio" class="muted">（压缩至 {{ backupRatio }}%）</span>
+        <div v-if="backupKind === 'logical'" class="muted" style="margin-top:2px">
+          逻辑备份包：data.sql（数据）+ schema.sql（建表）+ manifest.json（清单），可恢复到空库
+        </div>
       </div>
 
       <div v-if="backupMsg" :class="backupMsg.includes('失败') ? 'up' : 'accent'" style="font-size:12px; margin-bottom:8px">{{ backupMsg }}</div>

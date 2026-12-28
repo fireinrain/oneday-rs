@@ -8,6 +8,7 @@ import EmChartModal from '../components/EmChartModal.vue'
 import AuctionHistoryModal from '../components/AuctionHistoryModal.vue'
 import AuctionValidationModal from '../components/AuctionValidationModal.vue'
 import { limitPct } from '../utils/limitUp'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 
 const emit = defineEmits<{ watchlistChanged: [] }>()
 
@@ -53,28 +54,19 @@ function openSelfKline(code: string, name: string) {
   klineModal.value = { code, name }
 }
 
-// 加入自选：后端按 code 幂等，这里按本页点击过的票记住状态，避免同屏反复打接口。
+// 自选切换走共享 composable；操作后广播 watchlistChanged，让自选页/预警等订阅方刷新。
+const wl = useWatchlistToggle()
+
 // addedCodes 跨日期保留（自选是持久的），addMsg 每次重新查询时清掉。
-const addedCodes = ref<Set<string>>(new Set())
-const addingCodes = ref<Set<string>>(new Set())
 const addMsg = ref('')
 
-async function addToWatchlist(code: string, name: string) {
-  if (addingCodes.value.has(code) || addedCodes.value.has(code)) return
-  addingCodes.value = new Set(addingCodes.value).add(code)
+function toggleWatchlist(code: string, name: string) {
+  if (wl.isPending(code)) return
   addMsg.value = ''
-  try {
-    await api.watchlistAdd(code, name)
-    addedCodes.value = new Set(addedCodes.value).add(code)
-    addMsg.value = `${name || code}（${code}）已加入自选`
-    emit('watchlistChanged')
-  } catch (e: any) {
-    addMsg.value = `加入自选失败（${code}）：${e?.message || '网络错误'}`
-  } finally {
-    const next = new Set(addingCodes.value)
-    next.delete(code)
-    addingCodes.value = next
-  }
+  void wl.toggle(code, name).then(() => {
+    addMsg.value = wl.note.value || ''
+    if (addMsg.value) emit('watchlistChanged')
+  })
 }
 
 const fmtDate = (d?: string | null): string =>
@@ -303,6 +295,7 @@ function sortArrow(k: SortKey): string {
 async function load() {
   const seq = ++reqSeq
   loading.value = !result.value
+  wl.clearNote()
   addMsg.value = ''
   try {
     const r = await api.auctionSnapshot(selected.value, 'gap_pct', FULL_LIMIT, 'desc')
@@ -463,8 +456,8 @@ onUnmounted(() => {
       </span>
     </div>
 
-    <p v-if="captureMsg" class="ac-msg">{{ captureMsg }}</p>
-    <p v-if="err" class="ac-err">{{ err }}</p>
+    <p v-if="captureMsg.trim()" class="ac-msg">{{ captureMsg }}</p>
+    <p v-if="err.trim()" class="ac-err">{{ err }}</p>
 
     <div v-if="stats && hasData" class="kpi-grid">
       <div class="kpi">
@@ -555,14 +548,16 @@ onUnmounted(() => {
           <span class="c ac-op">
             <button
               class="ghost wl-mini"
-              :disabled="addingCodes.has(it.code) || addedCodes.has(it.code)"
-              @click.stop="addToWatchlist(it.code, it.name)"
-            >{{ addingCodes.has(it.code) ? '添加中…' : addedCodes.has(it.code) ? '已加' : '加自选' }}</button>
+              :class="{ on: wl.isAdded(it.code) }"
+              :disabled="wl.isPending(it.code)"
+              :title="wl.isAdded(it.code) ? '再点一次移出自选' : '加入自选观察'"
+              @click.stop="toggleWatchlist(it.code, it.name)"
+            >{{ wl.labelFor(it.code) }}</button>
           </span>
           </div>
         </div>
       </div>
-      <p v-if="addMsg" class="ac-add-msg">{{ addMsg }}</p>
+      <p v-if="addMsg.trim()" class="ac-add-msg">{{ addMsg }}</p>
       <p class="muted ac-foot">
         共 {{ result?.total }} 只，筛选后 {{ filtered.length }} 只，当前列表 {{ items.length }} 只（屏幕渲染 {{ virtual.rows.length }} 行）。
         「高开差」单位为百分点（pp）；无上一交易日快照或停牌时对比列显示「—」。
@@ -622,6 +617,7 @@ onUnmounted(() => {
 .ac-msg {
   margin: 0; padding: 8px 12px; font-size: 12px; border-radius: 6px;
   border: 1px solid var(--accent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .ac-err {
   margin: 0; padding: 8px 12px; font-size: 12px; border-radius: 6px;
@@ -691,9 +687,16 @@ onUnmounted(() => {
 /* 与曾涨停观察的「加自选」按钮同款（ghost wl-mini），别在这里另起一套样式 */
 .wl-mini { font-size: 11px; padding: 2px 8px; }
 .wl-mini:disabled { opacity: 0.5; cursor: default; }
+/* 已在自选：按钮保持可点（再点即移除），只换配色提示当前状态 */
+.wl-mini.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
+}
 .ac-add-msg {
   margin: 8px 2px 0; padding: 6px 10px; font-size: 12px; border-radius: 6px;
   border: 1px solid var(--accent, #58a6ff); color: var(--accent, #58a6ff);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 8%, transparent);
 }
 .ac-foot { font-size: 11px; line-height: 1.6; margin: 8px 2px 0; }
 

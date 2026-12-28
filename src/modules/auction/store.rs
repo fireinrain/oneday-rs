@@ -88,32 +88,7 @@ pub async fn get_kline_series_many(
     if !want.contains(&"code") || !want.contains(&"date") {
         return Err(AppError::Other("cols 必须包含 code 与 date".into()));
     }
-    let mut out: HashMap<String, Vec<RowMap>> =
-        codes.iter().map(|c| (c.clone(), Vec::new())).collect();
-    for chunk in codes.chunks(400) {
-        let ph = vec!["?"; chunk.len()].join(",");
-        let sql = format!(
-            "SELECT {} FROM daily_kline WHERE code IN ({ph}) AND date BETWEEN ? AND ?",
-            want.join(",")
-        );
-        let mut binds: Vec<DbVal> = chunk.iter().map(DbVal::text).collect();
-        binds.push(DbVal::text(start));
-        binds.push(DbVal::text(end));
-        for r in db::fetch_all(&state.db, &sql, &binds).await? {
-            if let Some(code) = r.get("code").and_then(Value::as_str) {
-                out.entry(code.to_string()).or_default().push(r);
-            }
-        }
-    }
-    for rows in out.values_mut() {
-        rows.sort_by(|a, b| {
-            a.get("date")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .cmp(b.get("date").and_then(Value::as_str).unwrap_or(""))
-        });
-    }
-    Ok(out)
+    crate::store::get_kline_series_many_adjust(&state.db, codes, start, end, &want, "qfq").await
 }
 
 /// 批量读行业名持久缓存：`{code: industry}`。

@@ -186,19 +186,23 @@ pub async fn build_picks(
             .to_string();
         let tradeable = !mode.contains(AVOID_KEY);
 
-        let kline = store::get_kline(&state.db, &code, "19000101", "21000101").await?;
+        let kline =
+            store::get_kline_adjust(&state.db, &code, "19000101", "21000101", "qfq", None).await?;
         let mut close: Option<f64> = None;
         let mut nopen: Option<f64> = None;
         let mut ndate: Option<String> = None;
+        let mut next_gap_base: Option<f64> = None;
         for (i, r) in kline.iter().enumerate() {
             if r.get("date").and_then(Value::as_str) == Some(d) {
-                close = row_f64(r, "close");
+                close = row_f64(r, "raw_close").or_else(|| row_f64(r, "close"));
                 if i + 1 < kline.len() {
+                    next_gap_base = row_f64(&kline[i + 1], "ref_close");
                     ndate = kline[i + 1]
                         .get("date")
                         .and_then(Value::as_str)
                         .map(str::to_string);
-                    nopen = row_f64(&kline[i + 1], "open");
+                    nopen = row_f64(&kline[i + 1], "raw_open")
+                        .or_else(|| row_f64(&kline[i + 1], "open"));
                 }
                 break;
             }
@@ -209,7 +213,8 @@ pub async fn build_picks(
                 .filter(|v| *v != 0.0)
                 .or_else(|| row_f64(s, "price").filter(|v| *v != 0.0));
         }
-        let gap = match (close, nopen) {
+        let gap_base = next_gap_base.or(close);
+        let gap = match (gap_base, nopen) {
             (Some(c), Some(o)) if c != 0.0 && o != 0.0 => Some(py_round((o / c - 1.0) * 100.0, 2)),
             _ => None,
         };

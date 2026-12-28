@@ -1183,7 +1183,7 @@ async fn apply_index_schema(pool: &AnyPool, ddl: &str) -> AppResult<()> {
 //   3. `ensure_indexes`：按方言检查并补建查询热点索引；
 //   4. 将当前迁移版本写入 `meta.schema_version`，后续新增结构变更按版本追加。
 // 所有步骤都幂等，可在每次启动时重复执行，无需停机手工改库。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATE_ADD: &[(&str, &[(&str, &str)])] = &[
     ("diary", &[("profit_pct", "REAL")]),

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { api, type CbVolumeItem, type CbVolumeResult, type WatchlistQuote } from '../api'
 import { usePoll } from '../composables/usePoll'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import EmChartModal from '../components/EmChartModal.vue'
 
 // 「转债 / 正股」切换只改展示口径：同一批放量事件，转债视角看转债行情，
@@ -15,10 +16,11 @@ const loading = ref(false)
 const refreshing = ref(false)
 const err = ref('')
 const quoteErr = ref('')
-const addErr = ref('')
 const selectedSlot = ref(0)
-const addedCodes = ref<Set<string>>(new Set())
 const emModal = ref<{ code: string; name: string; market: number } | null>(null)
+
+// 自选切换走共享 composable：状态按 code 记、跨页面一致，并支持再点一次移除。
+const wl = useWatchlistToggle()
 
 const items = computed(() => result.value?.items ?? [])
 const slots = computed(() => result.value?.slots ?? [])
@@ -177,21 +179,13 @@ async function refreshAll() {
 }
 
 async function addToWatchlist(it: CbVolumeItem) {
-  const code = displayCode(it)
-  addErr.value = ''
-  try {
-    await api.watchlistAdd(code, displayName(it))
-    addedCodes.value = new Set([...addedCodes.value, code])
-  } catch (e: any) {
-    addErr.value = e?.message || `加入自选失败（${code}）`
-  }
+  await wl.toggle(displayCode(it), displayName(it))
 }
 </script>
 
 <template>
   <div>
-    <div v-if="err" class="cv-alert">{{ err }}</div>
-    <div v-if="addErr" class="cv-alert">{{ addErr }}</div>
+    <div v-if="err.trim()" class="cv-alert">{{ err }}</div>
     <div class="cv-banner">
       <span><b>曾放量</b> = 当日成交额 ≥ 前 10 交易日中位数 ×3 且 ≥ 1 亿元</span>
       <span class="muted">观察期：最近 15 个交易日滚动 · 档位相对最近交易日 {{ asOf }}</span>
@@ -241,7 +235,7 @@ async function addToWatchlist(it: CbVolumeItem) {
           </p>
         </div>
         <div v-else class="panel">
-          <div v-if="quoteErr" class="cv-alert cv-inline">{{ quoteErr }}</div>
+          <div v-if="quoteErr.trim()" class="cv-alert cv-inline">{{ quoteErr }}</div>
           <div class="wl-table">
             <div class="wl-head cv-head">
               <span>{{ mode === 'bond' ? '可转债' : '正股' }}</span>
@@ -295,9 +289,13 @@ async function addToWatchlist(it: CbVolumeItem) {
               <span class="cv-cell" style="font-size: 12px">{{ fmtAmount(it.amount) }}</span>
               <span class="cv-cell" :class="it.times > 1 ? 'cv-hot' : ''" style="font-size: 12px">{{ it.times }}</span>
               <div class="wl-c-op">
-                <button class="ghost cv-mini" :disabled="addedCodes.has(displayCode(it))" @click.stop="addToWatchlist(it)">
-                  {{ addedCodes.has(displayCode(it)) ? '已加' : '加自选' }}
-                </button>
+                <button
+                  class="ghost cv-mini"
+                  :class="{ on: wl.isAdded(displayCode(it)) }"
+                  :disabled="wl.isPending(displayCode(it))"
+                  :title="wl.isAdded(displayCode(it)) ? '再点一次移出自选' : '加入自选观察'"
+                  @click.stop="addToWatchlist(it)"
+                >{{ wl.labelFor(displayCode(it)) }}</button>
               </div>
             </div>
           </div>
@@ -384,6 +382,11 @@ async function addToWatchlist(it: CbVolumeItem) {
 .cv-other { font-size: 11px; color: var(--muted, #8b949e); cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
 .cv-other:hover { color: var(--accent, #58a6ff); }
 .cv-mini { font-size: 11px; padding: 2px 8px; }
+.cv-mini.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
+}
 .cv-mini:disabled { opacity: 0.5; cursor: default; }
 @media (max-width: 768px) {
   .wl-table { overflow-x: auto; -webkit-overflow-scrolling: touch; }

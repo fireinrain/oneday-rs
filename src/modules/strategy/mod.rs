@@ -210,7 +210,7 @@ async fn pick(
             req.top_n,
         )
         .await
-    });
+    })?;
     Ok(success(json!({"task_id": tid, "status": "running"})))
 }
 
@@ -266,7 +266,7 @@ async fn backtest(
             m.insert("run_id".into(), Value::from(run_id));
         }
         Ok(v)
-    });
+    })?;
     Ok(success(json!({"task_id": tid, "status": "running"})))
 }
 
@@ -337,19 +337,25 @@ struct KlineQuery {
     start: String,
     #[serde(default)]
     end: String,
+    #[serde(default = "default_qfq")]
+    adjust: String,
+}
+fn default_qfq() -> String {
+    "qfq".into()
 }
 
-/// 取日线。游客只读本地库；旧版管理员令牌可触发缺数按需抓取。
+/// 取日线（复权口径 qfq 默认 / hfq / none）。
 async fn kline(
     State(state): State<AppState>,
     ApiPath(code): ApiPath<String>,
     ApiQuery(q): ApiQuery<KlineQuery>,
     headers: HeaderMap,
 ) -> AppResult<Json<Value>> {
+    let adj =
+        crate::adjust::normalize_adjust(Some(&q.adjust), "qfq").map_err(AppError::bad_request)?;
     let raw_auth = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    // 对齐源（commit 5fa43ec6）：按 data:write 权限判定，而非旧版稳定令牌比较
     let principal = crate::security::resolve_token(&state, &crate::security::read_token(raw_auth))
         .await
         .ok()
@@ -368,21 +374,18 @@ async fn kline(
     } else {
         q.start.clone()
     };
-
-    let mut rows = store::get_kline(&state.db, &code, &start, &end).await?;
-    let newest = store::get_kline(&state.db, &code, "19000101", "21000101").await?;
-    let newest_last = newest
-        .last()
-        .and_then(|r| r.get("date"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if !rows.is_empty() && newest_last.as_str() >= end.as_str() {
-        return Ok(success(json!({"code": code, "kline": rows})));
+    let newest = store::get_kline_last_date(&state.db, &code).await?;
+    if newest.is_some() {
+        let _ = crate::factor::sync_adj_factor(&state.http, &state.db, &code, false).await;
     }
-    if (rows.is_empty() || newest_last.as_str() < end.as_str()) && !is_admin {
+    let mut rows = store::get_kline_chart(&state.db, &code, &start, &end, &adj).await?;
+    let covered = rows_len_ok(&rows, newest.as_deref(), &end);
+    if covered {
+        return Ok(success(json!({"code": code, "kline": rows, "adjust": adj})));
+    }
+    if !is_admin {
         return Ok(success(json!({
-            "code": code, "kline": rows,
+            "code": code, "kline": rows, "adjust": adj,
             "error": "本地日线未覆盖该区间，游客仅可查看已入库数据（管理员登录后可自动抓取）",
         })));
     }
@@ -392,16 +395,20 @@ async fn kline(
     );
     match store::ensure_kline_tx(&state.http, &state.db, &code, sd, ed).await {
         Ok(_) => {
-            rows = store::get_kline(&state.db, &code, &start, &end).await?;
+            rows = store::get_kline_chart(&state.db, &code, &start, &end, &adj).await?;
         }
         Err(e) => {
             return Ok(success(json!({
-                "code": code, "kline": rows,
+                "code": code, "kline": rows, "adjust": adj,
                 "error": e.message().chars().take(200).collect::<String>(),
             })));
         }
     }
-    Ok(success(json!({"code": code, "kline": rows})))
+    Ok(success(json!({"code": code, "kline": rows, "adjust": adj})))
+}
+
+fn rows_len_ok(rows: &[crate::db::RowMap], newest: Option<&str>, end: &str) -> bool {
+    !rows.is_empty() && newest.map(|n| n >= end).unwrap_or(false)
 }
 
 // ---------------------------------------------------------- 收益统计
@@ -462,7 +469,7 @@ async fn pick_perf_run(
     let st = state.clone();
     let tid = state.tasks.submit(move || async move {
         pick_perf::run_recent(&st, &end, days, None, force, only_opt.as_deref()).await
-    });
+    })?;
     Ok(success(json!({"task_id": tid, "status": "running"})))
 }
 

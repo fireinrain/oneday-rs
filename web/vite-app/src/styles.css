@@ -673,6 +673,41 @@ tr:hover td {
   background: rgba(210, 153, 34, 0.1);
 }
 
+/*
+ * 曲线趋势提示条（资金趋势页的主力/大单净流入、每日复盘的大盘指数分时）。
+ * 只在「最新一段明显下坡」时出现，且带半透明底色：只有 border 的提示
+ * 在内容为空时会渲染成一条悬空细线，这里从根上避免。
+ */
+.trend-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 2px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid;
+}
+
+.trend-banner::before {
+  content: '▼';
+  font-size: 10px;
+  flex: none;
+}
+
+.trend-banner.down {
+  color: var(--down);
+  border-color: rgba(63, 185, 80, 0.45);
+  background: rgba(63, 185, 80, 0.12);
+}
+
+.trend-banner.up {
+  color: var(--up);
+  border-color: rgba(248, 81, 73, 0.45);
+  background: rgba(248, 81, 73, 0.12);
+}
+
 .pill.warn {
   color: #ffa657;
   border-color: rgba(255, 166, 87, 0.4);

@@ -135,8 +135,9 @@ def main():
             vals = [r["ID"], r["Method"], r["Path"], r["Module"], r["Handler"], r["Auth/Role"], r["Request schema"], r["Status codes"], r["Rust status"], r["Contract test"], r["Notes"].replace("|", "\\|").replace("\n", " ")]
             f.write("| " + " | ".join(vals) + " |\n")
         f.write("\n## 差异记录\n\n| API ID | 差异 | 是否破坏兼容 | 原因 | 处置方案 | 批准人 |\n|---|---|---|---|---|---|\n")
-        f.write("| ALL | 新增运维探针 `GET /health/live`、`GET /health/ready` | 否（新增路径） | 迁移规范 Phase 1 要求 | 保留；原 `/api/health` 语义不变 | 迁移规范 |\n")
-        f.write("| ALL | 请求体 16MiB 上限、单请求 300s 超时、`x-request-id` 响应头 | 否（正常业务不触发） | 迁移规范可运维/安全要求 | 如原业务存在 >16MiB 请求需人工确认 | 迁移规范 |\n")
+        f.write("| ALL | 新增运维探针 `/health/live`、`/health/ready` | — | Q-005 已按用户要求与 Python 保持一致 | 已移除，仅保留 `/api/health` | 用户确认 |\n")
+        f.write("| ALL | 请求体 16MiB 上限、单请求 300s 超时 | — | Q-006 已按用户要求关闭 | 已移除限制，与 FastAPI 一致 | 用户确认 |\n")
+        f.write("| 新增 | `wencai` 11 条与 `heat` 3 条路由 | 否（源新增功能同步） | Python 未提交新功能全面还原 | 已实现；问财上游真实 Cookie 待契约验证（Q-016/Q-017） | — |\n")
         f.write("| ALL | Redis 按原协议接入，不可用时降级直查 | 否 | 保持 `app/cache.py` 语义 | 无 | — |\n")
         f.write("| ALL | 同花顺 SDK / akshare 非公开接口以 reqwest 直接 HTTP 复刻 | 待验证 | Rust 无等价库 | 逐接口契约验证；差异记入 NEEDS_CONFIRMATION | — |\n")
     print(len(rows), "routes")

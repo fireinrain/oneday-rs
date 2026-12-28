@@ -5,6 +5,7 @@ pub mod backfill;
 pub mod backup;
 pub mod fetcher;
 pub mod health;
+pub mod price_migrate;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -133,6 +134,7 @@ async fn status(State(state): State<AppState>) -> AppResult<Json<Value>> {
         "kline_count": kline_count,
         "kline_codes": kline_codes,
         "db_size": db_size,
+        "price_migration": price_migrate::status(),
     })))
 }
 

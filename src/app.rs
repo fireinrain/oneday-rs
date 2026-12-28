@@ -91,6 +91,7 @@ pub fn build_app(state: AppState) -> Router {
         .merge(modules::auction::router())
         .merge(modules::nationaltm::router())
         .merge(modules::xuanxue::router())
+        .merge(modules::wencai::router())
         .layer(from_fn_with_state(state.clone(), require_login));
     // 兜底 404 路由在门禁 layer 之后追加，因此不受登录门禁约束
     let api = Router::new()

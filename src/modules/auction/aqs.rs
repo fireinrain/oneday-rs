@@ -1052,6 +1052,7 @@ pub fn price_features(code: &str, rows: &[RowMap], before: Option<&str>) -> RowM
     });
     let mut closes: Vec<f64> = Vec::new();
     let mut highs: Vec<f64> = Vec::new();
+    let mut raw_limits: Vec<Option<bool>> = Vec::new();
     for r in data {
         let Some(c) = fv(r, "close").filter(|c| *c > 0.0) else {
             continue;
@@ -1059,6 +1060,15 @@ pub fn price_features(code: &str, rows: &[RowMap], before: Option<&str>) -> RowM
         closes.push(c);
         let h = fv(r, "high").filter(|h| *h > 0.0).unwrap_or(c);
         highs.push(h);
+        let mut flag: Option<bool> = None;
+        if let (Some(rc), Some(refc)) = (fv(r, "raw_close"), fv(r, "ref_close")) {
+            if rc > 0.0 && refc > 0.0 {
+                if let Some(lp) = limit_up_price_of(Some(refc), code) {
+                    flag = Some(rc >= lp - 0.001);
+                }
+            }
+        }
+        raw_limits.push(flag);
     }
     out.insert("kline_n".into(), json!(closes.len()));
     if closes.len() < 2 {
@@ -1113,7 +1123,11 @@ pub fn price_features(code: &str, rows: &[RowMap], before: Option<&str>) -> RowM
     };
     let mut streak = 0i64;
     for i in (1..closes.len()).rev() {
-        if closes[i] / closes[i - 1] - 1.0 >= threshold {
+        let hit = match raw_limits.get(i).copied().flatten() {
+            Some(f) => f,
+            None => closes[i] / closes[i - 1] - 1.0 >= threshold,
+        };
+        if hit {
             streak += 1;
         } else {
             break;

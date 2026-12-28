@@ -94,13 +94,27 @@ watch(() => props.code, load, { immediate: true })
 
 // 涨停标注：逐根K线基于前一根收盘判涨停（指数无涨跌停，跳过）。
 // 这是全项目唯一的自绘日K组件，11 处入口共用这一份标注逻辑。
+//
+// 展示用前复权价，但涨停判定必须用**不复权原始价 + 除权参考价**：
+// 后端每行附带 raw_open/high/low/close 与 ref_close（昨收按因子换算到当日、
+// 四舍五入到分，除权日即交易所除权参考价）。拿复权后的昨收硬乘 1.1 会在
+// 除权日多出一个假涨停/漏掉真涨停。
 const EMPTY_MARK: LimitUpInfo = { price: null, sealed: false, touched: false }
 const limitMarks = computed<LimitUpInfo[]>(() => {
   const rows = kline.value
   if (props.kind === 'index') return rows.map(() => EMPTY_MARK)
-  return rows.map((r, i) =>
-    i === 0 ? EMPTY_MARK : limitUpOf(rows[i - 1].close, r, props.code, props.name),
-  )
+  return rows.map((r, i) => {
+    const base =
+      r.ref_close ??
+      (i > 0 ? (rows[i - 1].raw_close ?? rows[i - 1].close) : null)
+    if (base == null) return EMPTY_MARK
+    return limitUpOf(
+      base,
+      { close: r.raw_close ?? r.close, high: r.raw_high ?? r.high },
+      props.code,
+      props.name,
+    )
+  })
 })
 const hasLimitUp = computed(() => limitMarks.value.some((m) => m.touched))
 
@@ -245,13 +259,13 @@ const option = computed(() => {
     if (!r) return ''
     const { open: o, close: c, low: l, high: h } = r
     let s = `<b>${k.axisValueLabel}</b><br/>开盘：${o}<br/>收盘：${c}<br/>最低：${l}<br/>最高：${h}`
-    if (i > 0 && rows[i - 1]) {
-      const prev = rows[i - 1].close
-      if (prev) {
-        const p = ((c - prev) / prev) * 100
-        const col = p >= 0 ? UP : DOWN
-        s += `<br/>涨跌幅：<span style="color:${col};font-weight:600">${p >= 0 ? '+' : ''}${p.toFixed(2)}%</span>`
-      }
+    // 真实涨跌幅优先用后端 pct（按除权参考价算，除权日也正确）；缺失时退回复权价环比
+    let chg: number | null = null
+    if (typeof r.pct === 'number' && isFinite(r.pct)) chg = r.pct
+    else if (i > 0 && rows[i - 1]?.close) chg = ((c - rows[i - 1].close) / rows[i - 1].close) * 100
+    if (chg != null) {
+      const col = chg >= 0 ? UP : DOWN
+      s += `<br/>涨跌幅：<span style="color:${col};font-weight:600">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`
     }
     const m = limitMarks.value[i]
     if (m?.price != null && m.touched) {
@@ -401,7 +415,7 @@ const option = computed(() => {
     <div class="kline-box kline-chart-box" :class="{ wide }">
       <div class="flex between center mb16">
         <h3 style="margin: 0">
-          {{ code }} <span class="muted">{{ name }}</span> · 日线
+          {{ code }} <span class="muted">{{ name }}</span> · 日线（前复权）
         </h3>
         <div class="header-actions">
           <button class="ghost sm" @click="onRangeBtn">{{ rangeBtnLabel }}</button>

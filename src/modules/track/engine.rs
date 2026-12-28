@@ -299,7 +299,15 @@ pub async fn pool_from_limit_up(state: &AppState, date: &str) -> AppResult<i64> 
         {
             continue;
         }
-        let klines = store::get_kline(&state.db, code, &shift_date(date, -10), date).await?;
+        let klines = store::get_kline_adjust(
+            &state.db,
+            code,
+            &shift_date(date, -10),
+            date,
+            "qfq",
+            Some(date),
+        )
+        .await?;
         let Some(row) = build_pool_row(r, &klines, date) else {
             continue;
         };
@@ -380,7 +388,15 @@ pub async fn add_manual(state: &AppState, code: &str, zt_date: &str) -> AppResul
     }
     let pool_rows = store::get_pool(&state.db, "limit_up", zt_date, zt_date).await?;
     let pool_info = pool_rows.iter().find(|r| str_(r, "code") == code);
-    let klines = store::get_kline(&state.db, code, &shift_date(zt_date, -10), zt_date).await?;
+    let klines = store::get_kline_adjust(
+        &state.db,
+        code,
+        &shift_date(zt_date, -10),
+        zt_date,
+        "qfq",
+        Some(zt_date),
+    )
+    .await?;
     let Some(row) = build_manual_row(code, zt_date, pool_info, &klines) else {
         return Ok(None);
     };
@@ -764,6 +780,15 @@ fn detect_entry(
     candidates.into_iter().next()
 }
 
+fn qfq_to_raw(state_anchor: f64, krow: Option<&RowMap>, level: f64) -> Option<f64> {
+    let k = krow?;
+    let factor = opt_num(k, "factor")?;
+    if factor == 0.0 {
+        return Some(py_round(level, 2));
+    }
+    Some(py_round(level * state_anchor / factor, 2))
+}
+
 async fn refresh_one(
     state: &AppState,
     track: &RowMap,
@@ -779,7 +804,16 @@ async fn refresh_one(
     let support_open = num(track, "support_open");
     let support_low = num(track, "support_low");
 
-    let klines_all = store::get_kline(&state.db, code, str_(track, "zt_date"), "21000101").await?;
+    let zt_date_anchor = str_(track, "zt_date").to_string();
+    let klines_all = store::get_kline_adjust(
+        &state.db,
+        code,
+        &zt_date_anchor,
+        "21000101",
+        "qfq",
+        Some(&zt_date_anchor),
+    )
+    .await?;
     if klines_all.is_empty() {
         return Ok(json!({"updated": false}));
     }
@@ -901,6 +935,14 @@ async fn refresh_one(
     let mut fields: Vec<(String, DbVal)> = updates_from_kv(vec![
         ("latest_date", DbVal::text(latest_date)),
         ("latest_close", DbVal::real(latest_close)),
+        (
+            "latest_raw",
+            klines_by_date
+                .get(latest_date)
+                .and_then(|k| opt_num(k, "raw_close"))
+                .map(DbVal::real)
+                .unwrap_or(DbVal::Null),
+        ),
         ("days_since_zt", DbVal::int(days_since_zt)),
         ("pull_pct", DbVal::real(pull_pct)),
         ("vol_ratio", DbVal::real(vol_ratio)),
@@ -944,6 +986,10 @@ async fn refresh_one(
     let signal = detect_entry(&daily_rows, track, &date_to_ma5, env, sector_mom);
     let mut became_ready = false;
     let status = str_(track, "status");
+    let anchor_f = crate::store::adj_factor_on(&state.db, code, &zt_date_anchor)
+        .await
+        .unwrap_or(1.0);
+    let last_k = klines_by_date.get(latest_date).copied();
     match status {
         "watching" | "pulling_back" => {
             if let Some(s) = signal {
@@ -954,6 +1000,18 @@ async fn refresh_one(
                     ("entry_price", db_val(&s["price"])),
                     ("entry_stop", db_val(&s["stop"])),
                     ("entry_confirm", db_val(&s["confirm"])),
+                    (
+                        "entry_raw",
+                        qfq_to_raw(anchor_f, last_k, jnum(&s, "price"))
+                            .map(DbVal::real)
+                            .unwrap_or(DbVal::Null),
+                    ),
+                    (
+                        "entry_stop_raw",
+                        qfq_to_raw(anchor_f, last_k, jnum(&s, "stop"))
+                            .map(DbVal::real)
+                            .unwrap_or(DbVal::Null),
+                    ),
                 ]));
                 became_ready = true;
             }
@@ -966,6 +1024,18 @@ async fn refresh_one(
                     ("entry_price", db_val(&s["price"])),
                     ("entry_stop", db_val(&s["stop"])),
                     ("entry_confirm", db_val(&s["confirm"])),
+                    (
+                        "entry_raw",
+                        qfq_to_raw(anchor_f, last_k, jnum(&s, "price"))
+                            .map(DbVal::real)
+                            .unwrap_or(DbVal::Null),
+                    ),
+                    (
+                        "entry_stop_raw",
+                        qfq_to_raw(anchor_f, last_k, jnum(&s, "stop"))
+                            .map(DbVal::real)
+                            .unwrap_or(DbVal::Null),
+                    ),
                 ]));
             } else {
                 fields.extend(updates_from_kv(vec![
@@ -974,6 +1044,8 @@ async fn refresh_one(
                     ("entry_score", DbVal::Null),
                     ("entry_price", DbVal::Null),
                     ("entry_stop", DbVal::Null),
+                    ("entry_raw", DbVal::Null),
+                    ("entry_stop_raw", DbVal::Null),
                     ("entry_confirm", DbVal::Null),
                 ]));
             }
@@ -1035,7 +1107,7 @@ pub async fn refresh_all(state: &AppState, lookback: i64) -> AppResult<Value> {
 }
 
 /// 提交后台刷新任务，立即返回 task_id（对齐 `routers.track.refresh`）。
-pub fn submit_refresh(state: &AppState, lookback: i64) -> String {
+pub fn submit_refresh(state: &AppState, lookback: i64) -> crate::error::AppResult<String> {
     let state = state.clone();
     let tasks = state.tasks.clone();
     tasks.submit(move || async move { refresh_all(&state, lookback).await })
@@ -1047,7 +1119,7 @@ pub fn submit_catch_up(
     start: Option<String>,
     end: Option<String>,
     lookback: i64,
-) -> String {
+) -> crate::error::AppResult<String> {
     let state = state.clone();
     let tasks = state.tasks.clone();
     tasks.submit(move || async move {

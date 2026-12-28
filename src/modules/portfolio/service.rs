@@ -259,6 +259,109 @@ pub async fn latest_close(state: &AppState, code: &str) -> Option<RowMap> {
     kline(state, code).await.pop()
 }
 
+pub fn effective_shares(pos: &RowMap) -> f64 {
+    row_f(pos, "shares") + row_opt_f(pos, "frac_shares").unwrap_or(0.0)
+}
+
+/// 拆分有效份额为整数 shares + 小数 frac_shares（对齐 portfolio_actions.split_effective）。
+pub fn split_effective(eff: f64) -> (i64, f64) {
+    if eff <= 0.0 {
+        return (0, 0.0);
+    }
+    let mut whole = (eff + 1e-9).trunc() as i64;
+    let mut frac = crate::modules::common::py_round(eff - whole as f64, 6);
+    if frac >= 1.0 - 1e-6 {
+        whole += 1;
+        frac = 0.0;
+    }
+    if frac < 0.0 {
+        frac = 0.0;
+    }
+    (whole, frac)
+}
+
+pub async fn series_of(
+    state: &AppState,
+    codes: &[String],
+) -> std::collections::HashMap<String, crate::adjust::FactorSeries> {
+    let uniq: Vec<String> = codes.iter().filter(|c| !c.is_empty()).cloned().collect();
+    crate::store::load_factor_series(&state.db, &uniq)
+        .await
+        .unwrap_or_default()
+}
+
+/// 除权时按因子比例调整持仓份额与成本；返回是否发生调整（就地更新 pos）。
+pub async fn adjust_position_shares(
+    state: &AppState,
+    pid: i64,
+    pos: &mut RowMap,
+    date_: &str,
+    series: Option<&crate::adjust::FactorSeries>,
+) -> AppResult<bool> {
+    let Some(series) = series else {
+        return Ok(false);
+    };
+    if series.is_empty() {
+        return Ok(false);
+    }
+    let last_date = row_s(pos, "last_date");
+    if last_date.is_empty() || date_.is_empty() || date_ <= last_date.as_str() {
+        return Ok(false);
+    }
+    let f_old = series.at(&last_date);
+    let f_new = series.at(date_);
+    if f_old <= 0.0 || f_new <= f_old + 1e-9 {
+        return Ok(false);
+    }
+    let eff_old = effective_shares(pos);
+    if eff_old <= 1e-9 {
+        return Ok(false);
+    }
+    let eff_new = eff_old * (f_new / f_old);
+    let (new_shares, new_frac) = split_effective(eff_new);
+    let old_shares = row_i(pos, "shares");
+    let old_frac = row_opt_f(pos, "frac_shares").unwrap_or(0.0);
+    let old_cost = row_opt_f(pos, "avg_cost").unwrap_or(0.0);
+    let avg_cost = if eff_new > 0.0 {
+        crate::modules::common::py_round(old_cost * eff_old / eff_new, 4)
+    } else {
+        old_cost
+    };
+    if new_shares == old_shares
+        && (new_frac - old_frac).abs() <= 1e-9
+        && (avg_cost - old_cost).abs() <= 1e-12
+    {
+        return Ok(false);
+    }
+    let code = row_s(pos, "code");
+    let name = row_s(pos, "name");
+    let kind = row_s(pos, "kind");
+    pstore::upsert_position(
+        state, pid, &code, &name, &kind, new_shares, avg_cost, new_frac,
+    )
+    .await?;
+    pos.insert("shares".into(), json!(new_shares));
+    pos.insert("frac_shares".into(), json!(new_frac));
+    pos.insert("avg_cost".into(), json!(avg_cost));
+    Ok(true)
+}
+
+pub async fn update_position_price(
+    state: &AppState,
+    pid: i64,
+    pos: &mut RowMap,
+    price: f64,
+    date_: &str,
+    series: Option<&crate::adjust::FactorSeries>,
+) -> AppResult<bool> {
+    let adjusted = adjust_position_shares(state, pid, pos, date_, series).await?;
+    let code = row_s(pos, "code");
+    pstore::set_position_price(state, pid, &code, Some(price), Some(date_)).await?;
+    pos.insert("last_price".into(), json!(price));
+    pos.insert("last_date".into(), json!(date_));
+    Ok(adjusted)
+}
+
 pub async fn close_on(state: &AppState, code: &str, date: &str) -> Option<f64> {
     let mut rows = store::get_kline(&state.db, code, date, date)
         .await
@@ -359,17 +462,25 @@ pub fn fee(side: &str, kind: &str, amount: f64) -> f64 {
 
 /// 给缺失现价的持仓补最新收盘价；返回组合最新持仓日。
 pub async fn mark_prices(state: &AppState, pid: i64, positions: &mut [RowMap]) -> Option<String> {
+    let need: Vec<String> = positions
+        .iter()
+        .filter(|p| row_opt_f(p, "last_price").is_none())
+        .map(|p| row_s(p, "code"))
+        .collect();
+    let series_map = if need.is_empty() {
+        Default::default()
+    } else {
+        series_of(state, &need).await
+    };
     let mut newest: Option<String> = None;
     for pos in positions.iter_mut() {
-        if pos.get("last_price").map(Value::is_null).unwrap_or(true) {
+        if row_opt_f(pos, "last_price").is_none() {
             let code = row_s(pos, "code");
             if let Some(last) = latest_close(state, &code).await {
                 let close = row_f(&last, "close");
                 let date = row_s(&last, "date");
-                let _ =
-                    pstore::set_position_price(state, pid, &code, Some(close), Some(&date)).await;
-                pos.insert("last_price".into(), Value::from(close));
-                pos.insert("last_date".into(), Value::from(date));
+                let _ = update_position_price(state, pid, pos, close, &date, series_map.get(&code))
+                    .await;
             }
         }
         if let Some(d) = pos.get("last_date").and_then(Value::as_str) {
@@ -386,7 +497,7 @@ pub fn positions_value(positions: &[RowMap]) -> f64 {
         positions
             .iter()
             .map(|p| {
-                row_i(p, "shares") as f64
+                effective_shares(p)
                     * row_opt_f(p, "last_price")
                         .or_else(|| row_opt_f(p, "avg_cost"))
                         .unwrap_or(0.0)
@@ -412,7 +523,7 @@ pub async fn positions_value_at(state: &AppState, positions: &[RowMap], date: &s
                 price = row_f(last, "close");
             }
         }
-        total += row_i(p, "shares") as f64 * price;
+        total += effective_shares(p) * price;
     }
     round2(total)
 }
@@ -487,13 +598,16 @@ pub async fn snapshot(state: &AppState, pid: i64) -> AppResult<Value> {
     for p in &positions {
         let avg = row_opt_f(p, "avg_cost").unwrap_or(0.0);
         let cur = row_opt_f(p, "last_price").unwrap_or(avg);
-        let mv = round2(row_i(p, "shares") as f64 * cur);
-        let pnl = round2((cur - avg) * row_i(p, "shares") as f64);
+        let eff = effective_shares(p);
+        let mv = round2(eff * cur);
+        let pnl = round2((cur - avg) * eff);
         positions_view.push(json!({
             "code": row_s(p, "code"),
             "name": row_s(p, "name"),
             "kind": row_s(p, "kind"),
             "shares": p.get("shares").cloned().unwrap_or(Value::Null),
+            "frac_shares": round_to(row_opt_f(p, "frac_shares").unwrap_or(0.0), 6),
+            "effective_shares": round_to(eff, 6),
             "avg_cost": round4(avg),
             "last_price": cur,
             "last_date": p.get("last_date").cloned().unwrap_or(Value::Null),

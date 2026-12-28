@@ -85,6 +85,9 @@ export interface Trade {
   gap: number | null
   entry: number
   exit: number
+  /** 真实成交价（不复权）；收益 pnl 仍按复权价计算 */
+  entry_raw?: number
+  exit_raw?: number
   exit_reason: string
   pnl: number
   d1_high_pct: number
@@ -167,6 +170,127 @@ export interface PickResult {
 export interface PickSubmitResult {
   task_id: string
   status: 'running'
+}
+
+// ---- 问财选股（pywencai-fix）----
+export type WencaiQueryType = 'stock' | 'zhishu' | 'fund'
+
+export interface WencaiColumn {
+  key: string
+  title?: string
+  unit?: string
+  type?: string
+  label?: string
+}
+
+export interface WencaiQueryRequest {
+  question: string
+  query_type?: WencaiQueryType
+  page?: number
+  per_page?: number
+  sort_key?: string
+  sort_order?: 'asc' | 'desc'
+  refresh?: boolean
+}
+
+export interface WencaiQueryResult {
+  question: string
+  query_type: WencaiQueryType
+  columns: WencaiColumn[]
+  rows: Record<string, unknown>[]
+  row_count: number
+  page: number
+  per_page: number
+  page_count: number
+  pages_fetched: number
+  sort_key?: string
+  sort_order?: string
+  cached: boolean
+  fetched_at: string
+}
+
+// ---- 问财收藏 / 策略订阅 ----
+export interface WencaiFavorite {
+  id: number
+  question: string
+  query_type: WencaiQueryType | string
+  note?: string
+  created_at: string
+}
+
+export interface WencaiSubscription {
+  id: number
+  name: string
+  question: string
+  query_type: WencaiQueryType | string
+  enabled: boolean
+  last_run_date?: string
+  last_status?: string
+  last_message?: string
+  last_row_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface WencaiSubscriptionSaveResult {
+  item: WencaiSubscription
+  warning?: string
+}
+
+export interface WencaiRunStats {
+  priced_count: number
+  avg_return?: number
+  win_rate?: number
+  best_return?: number
+  worst_return?: number
+  latest_date?: string
+}
+
+export interface WencaiSubscriptionRun {
+  id: number
+  subscription_id: number
+  trade_date: string
+  question: string
+  query_type: string
+  status: 'success' | 'empty' | 'too_large' | 'failed' | string
+  row_count: number
+  picked_count: number
+  attempts: number
+  message?: string
+  started_at?: string
+  finished_at?: string
+  stats: WencaiRunStats
+}
+
+export interface WencaiSubscriptionPick {
+  code: string
+  name: string
+  pick_price?: number
+  change_pct?: number
+  latest_price?: number
+  latest_date?: string
+  return_pct?: number
+}
+
+export interface WencaiSubscriptionStats {
+  runs: number
+  pick_count: number
+  priced_count: number
+  avg_return?: number
+  win_rate?: number
+  best_return?: number
+  worst_return?: number
+}
+
+export interface WencaiSubscriptionDetail {
+  subscription: WencaiSubscription
+  runs: WencaiSubscriptionRun[]
+  stats: WencaiSubscriptionStats
+}
+
+export interface WencaiRunDetail {
+  run: WencaiSubscriptionRun
+  picks: WencaiSubscriptionPick[]
 }
 
 // 策略选股次日收益统计（T+1 口径：信号日 T → T+1 买 → T+2 卖，毛收益）
@@ -284,7 +408,7 @@ export interface PerfRunResult {
 
 
 export interface TaskStatus {
-  status: 'running' | 'done' | 'error'
+  status: 'queued' | 'running' | 'done' | 'error'
   error?: string | null
 }
 
@@ -319,7 +443,7 @@ export interface TrackRefreshResult {
 export type TrackTaskResult = TrackRefreshResult & Partial<TrackCatchUp>
 
 export interface PickTaskResult {
-  status: 'running' | 'done' | 'error'
+  status: 'queued' | 'running' | 'done' | 'error'
   result?: PickResult | null
   error?: string | null
   started?: number
@@ -471,8 +595,10 @@ export interface BackupJobState {
   cancelled: boolean
   error?: string
   zip_size?: number
-  raw_size?: number  // 压缩前体积（快照），用于展示压缩效果
+  raw_size?: number  // 压缩前体积（SQLite 快照 / 逻辑导出文件合计），用于展示压缩效果
   stamp?: string
+  dialect?: string  // 备份时的数据库方言：sqlite / mysql / postgresql
+  backup_type?: 'snapshot' | 'logical'  // SQLite 文件快照 / MySQL·PostgreSQL 逻辑导出
 }
 
 /** 下载进度。total 为 0 表示服务端/代理未给出 Content-Length（分块传输）。 */
@@ -669,6 +795,7 @@ export interface TrackRow {
   days_since_zt: number
   latest_date: string | null
   latest_close: number | null
+  latest_raw?: number | null
   pull_pct: number | null
   vol_ratio: number | null
   avg_vol_ratio: number | null
@@ -677,6 +804,8 @@ export interface TrackRow {
   entry_score: number | null
   entry_price: number | null
   entry_stop: number | null
+  entry_raw?: number | null
+  entry_stop_raw?: number | null
   entry_confirm: string | null
   exit_date: string | null
   exit_reason: string | null
@@ -749,6 +878,8 @@ export interface PortfolioPosition {
   name: string
   kind: string
   shares: number
+  frac_shares?: number
+  effective_shares?: number
   avg_cost: number
   last_price: number
   last_date: string | null
@@ -856,6 +987,8 @@ export interface WatchlistItem {
   alert_ma: number | null
   alert_ma_dir: 'up' | 'down' | 'both' | null
   add_price?: number | null
+  /** 自选以来涨幅（复权总回报，后端按 adj_factor 换算） */
+  since_pct?: number | null
   created_at: string
   updated_at: string
   quote?: WatchlistQuote
@@ -1548,6 +1681,26 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   sector: (params: { date?: string; start?: string; end?: string }) =>
     http.get('/api/review/sector', { params }).then((r) => r.data),
   strategies: () => http.get('/api/strategies').then((r) => r.data.strategies),
+  wencaiQuery: (body: WencaiQueryRequest, signal?: AbortSignal) =>
+    http.post('/api/wencai/query', body, { signal }).then((r) => r.data as WencaiQueryResult),
+  wencaiFavorites: () => http.get('/api/wencai/favorites').then((r) => r.data.items as WencaiFavorite[]),
+  wencaiAddFavorite: (body: { question: string; query_type?: WencaiQueryType | string }) =>
+    http.post('/api/wencai/favorites', body).then((r) => r.data as WencaiFavorite),
+  wencaiDeleteFavorite: (id: number) => http.delete(`/api/wencai/favorites/${id}`).then((r) => r.data),
+  wencaiSubscriptions: () => http.get('/api/wencai/subscriptions').then((r) => r.data.items as WencaiSubscription[]),
+  wencaiCreateSubscription: (body: { question: string; query_type?: WencaiQueryType | string; name?: string }) =>
+    http.post('/api/wencai/subscriptions', body).then((r) => r.data as WencaiSubscriptionSaveResult),
+  wencaiUpdateSubscription: (
+    id: number,
+    body: { name?: string; enabled?: boolean; question?: string; query_type?: string },
+  ) => http.put(`/api/wencai/subscriptions/${id}`, body).then((r) => r.data as WencaiSubscriptionSaveResult),
+  wencaiDeleteSubscription: (id: number) => http.delete(`/api/wencai/subscriptions/${id}`).then((r) => r.data),
+  wencaiRunSubscription: (id: number) =>
+    http.post(`/api/wencai/subscriptions/${id}/run`).then((r) => r.data as { run: WencaiSubscriptionRun }),
+  wencaiSubscriptionDetail: (id: number) =>
+    http.get(`/api/wencai/subscriptions/${id}`).then((r) => r.data as WencaiSubscriptionDetail),
+  wencaiSubscriptionRun: (id: number, runId: number) =>
+    http.get(`/api/wencai/subscriptions/${id}/runs/${runId}`).then((r) => r.data as WencaiRunDetail),
   pick: (body: any) => http.post('/api/pick', body).then((r) => r.data as PickSubmitResult),
   pickTask: (id: string) =>
     http.get(`/api/pick/task/${id}`).then((r) => r.data as PickTaskResult),
@@ -1573,8 +1726,8 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
     http.post('/api/pick-perf/run', null, { params }).then((r) => r.data as PickSubmitResult),
   pickPerfTask: (id: string) =>
     http.get(`/api/pick-perf/task/${id}`).then((r) => r.data as TaskResult<PerfRunResult>),
-  kline: (code: string, start?: string, end?: string) =>
-    http.get(`/api/stock/${code}/kline`, { params: { start, end } }).then((r) => r.data),
+  kline: (code: string, start?: string, end?: string, adjust?: 'qfq' | 'hfq' | 'none') =>
+    http.get(`/api/stock/${code}/kline`, { params: { start, end, adjust } }).then((r) => r.data),
   dataStatus: () => http.get('/api/data/status').then((r) => r.data as DataStatus),
   fetchJobStart: (start: string, end: string) =>
     http.post('/api/data/fetch', { start, end }).then((r) => r.data as { job_id: string | null; requested: number; finished: boolean }),
@@ -1584,7 +1737,9 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
     http.post(`/api/data/fetch/job/${jid}/cancel`).then((r) => r.data),
   fetchToday: () => http.post('/api/data/today').then((r) => r.data),
   backupStart: () =>
-    http.post('/api/data/backup').then((r) => r.data as { task_id: string; status: string }),
+    http.post('/api/data/backup').then(
+      (r) => r.data as { task_id: string; status: string; dialect?: string; backup_type?: 'snapshot' | 'logical' },
+    ),
   backupPoll: (tid: string) =>
     http.get(`/api/data/backup/${tid}`).then((r) => r.data as BackupJobState),
   backupCancel: (tid: string) =>
@@ -1929,6 +2084,13 @@ export interface NtKlineRow {
   close: number
   volume: number
   amount: number
+  // 前复权展示价 + 原始价/除权参考价（涨停标注与涨跌幅用真实价口径）
+  raw_open?: number | null
+  raw_high?: number | null
+  raw_low?: number | null
+  raw_close?: number | null
+  ref_close?: number | null
+  pct?: number | null
 }
 
 export interface NtHistoryRow {
@@ -1962,9 +2124,12 @@ export interface NtHistoryCost {
   ts_code: string
   holder_name: string
   hist_cost: number
+  /** 折算到最新交易日的前复权口径成本 */
+  hist_cost_latest?: number
   total_invest: number
   total_shares: number
   first_buy_date: string
+  basis_date?: string | null
   calc_date: string
 }
 

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { api, type WatchlistQuote, type ZengZtItem, type ZengZtResult } from '../api'
 import { usePoll } from '../composables/usePoll'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 
@@ -10,11 +11,12 @@ const quotes = ref<Record<string, WatchlistQuote>>({})
 const loading = ref(false)
 const err = ref('')
 const quoteErr = ref('')
-const addErr = ref('')
 const selectedSlot = ref(0)
-const addedCodes = ref<Set<string>>(new Set())
 const klineModal = ref<{ code: string; name: string } | null>(null)
 const emModal = ref<{ code: string; name: string } | null>(null)
+
+// 自选切换走共享 composable（状态跨页面一致，并支持再点一次移除）。
+const wl = useWatchlistToggle()
 
 const items = computed(() => result.value?.items ?? [])
 const slots = computed(() => result.value?.slots ?? [])
@@ -135,20 +137,13 @@ usePoll(loadPool, { interval: 60000 })
 usePoll(loadQuotes, { interval: 5000, mode: 'interval' })
 
 async function addToWatchlist(it: ZengZtItem) {
-  addErr.value = ''
-  try {
-    await api.watchlistAdd(it.code, it.name)
-    addedCodes.value = new Set([...addedCodes.value, it.code])
-  } catch (e: any) {
-    addErr.value = e?.message || `加入自选失败（${it.code}）`
-  }
+  await wl.toggle(it.code, it.name)
 }
 </script>
 
 <template>
   <div>
-    <div v-if="err" class="zz-alert">{{ err }}</div>
-    <div v-if="addErr" class="zz-alert">{{ addErr }}</div>
+    <div v-if="err.trim()" class="zz-alert">{{ err }}</div>
     <div class="zz-banner">
       <span><b>曾涨停</b> = 盘中触及涨停价但收盘回落、未真正封住（炸板池口径），非收盘封死的涨停</span>
       <span class="muted">观察期：最近 15 个交易日滚动 · 档位相对最近交易日 {{ asOf }}</span>
@@ -192,7 +187,7 @@ async function addToWatchlist(it: ZengZtItem) {
           </p>
         </div>
         <div v-else class="panel">
-          <div v-if="quoteErr" class="zz-alert zz-inline">{{ quoteErr }}</div>
+          <div v-if="quoteErr.trim()" class="zz-alert zz-inline">{{ quoteErr }}</div>
           <div class="wl-table">
             <div class="wl-head zz-head">
               <span>股票</span>
@@ -255,9 +250,13 @@ async function addToWatchlist(it: ZengZtItem) {
               </span>
               <span class="zz-cell muted" style="font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ it.industry || '—' }}</span>
               <div class="wl-c-op">
-                <button class="ghost wl-mini" :disabled="addedCodes.has(it.code)" @click.stop="addToWatchlist(it)">
-                  {{ addedCodes.has(it.code) ? '已加' : '加自选' }}
-                </button>
+                <button
+                  class="ghost wl-mini"
+                  :class="{ on: wl.isAdded(it.code) }"
+                  :disabled="wl.isPending(it.code)"
+                  :title="wl.isAdded(it.code) ? '再点一次移出自选' : '加入自选观察'"
+                  @click.stop="addToWatchlist(it)"
+                >{{ wl.labelFor(it.code) }}</button>
               </div>
             </div>
           </div>
@@ -372,6 +371,11 @@ async function addToWatchlist(it: ZengZtItem) {
 .wl-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wl-dot { margin: 0 4px; }
 .wl-mini { font-size: 11px; padding: 2px 8px; }
+.wl-mini.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
+}
 .wl-mini:disabled { opacity: 0.5; cursor: default; }
 @media (max-width: 768px) {
   .wl-table { overflow-x: auto; -webkit-overflow-scrolling: touch; }

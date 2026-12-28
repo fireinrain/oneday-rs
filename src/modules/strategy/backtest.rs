@@ -8,7 +8,7 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::store;
 
-use super::execution::{is_sealed_limit_up, net_pnl_pct, sell_fill_price};
+use super::execution::{is_sealed_limit_up_ref, net_pnl_pct, sell_fill_price};
 use super::factors::{
     limit_pct, param_f64, param_i64, param_opt_f64, py_float_str, py_json_dumps,
     py_json_dumps_pairs, py_round, py_sum_f64, py_to_f64, row_f64, row_text,
@@ -95,7 +95,7 @@ pub async fn run(
         .collect();
     let (lo, hi) = kline_window(date_from, date_to, hold_days)?;
     let mut by_code: HashMap<String, BTreeMap<String, RowMap>> =
-        repo::get_klines_many(&state.db, &codes, &lo, &hi).await?;
+        repo::get_klines_many(&state.db, &codes, &lo, &hi, "hfq").await?;
     let mut seq_by_code: HashMap<String, Vec<String>> = HashMap::new();
     let mut pos_by_code: HashMap<String, HashMap<String, usize>> = HashMap::new();
 
@@ -116,7 +116,9 @@ pub async fn run(
         if !pos_by_code.contains_key(&code) {
             let mut m = by_code.get(&code).cloned().unwrap_or_default();
             if !m.contains_key(&d) {
-                let rows = store::get_kline(&state.db, &code, "19000101", "21000101").await?;
+                let rows =
+                    store::get_kline_adjust(&state.db, &code, "19000101", "21000101", "hfq", None)
+                        .await?;
                 m = BTreeMap::new();
                 for r in rows {
                     if let Some(dt) = r.get("date").and_then(Value::as_str) {
@@ -249,12 +251,25 @@ pub async fn run(
         let sealed_base: Option<f64> = by_code
             .get(&code)
             .and_then(|m| m.get(&d))
-            .and_then(|r| row_f64(r, "close"))
+            .and_then(|r| row_f64(r, "raw_close").or_else(|| row_f64(r, "close")))
             .filter(|v| *v != 0.0)
+            .or_else(|| s.get("price").and_then(Value::as_f64))
             .or(prev_close);
         let name = s.get("name").and_then(Value::as_str).unwrap_or("");
         let limit = limit_pct(&code, name);
-        if buy_on == "open" && is_sealed_limit_up(&k1, sealed_base, Some(limit)) {
+        let mut raw_k1 = RowMap::new();
+        for k in ["open", "high", "low", "close"] {
+            raw_k1.insert(
+                k.into(),
+                k1.get(&format!("raw_{k}"))
+                    .or_else(|| k1.get(k))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+        }
+        let ref_close = row_f64(&k1, "ref_close");
+        if buy_on == "open" && is_sealed_limit_up_ref(&raw_k1, sealed_base, Some(limit), ref_close)
+        {
             let mut sk = s.clone();
             sk.insert("reason".into(), Value::from("T+1 封死涨停，无法买入"));
             skipped.push(Value::Object(sk));
@@ -325,6 +340,18 @@ pub async fn run(
         tr.insert("gap".into(), gap.map(Value::from).unwrap_or(Value::Null));
         tr.insert("entry".into(), Value::from(entry));
         tr.insert("exit".into(), Value::from(exit_px));
+        let entry_raw = if buy_on == "open" {
+            row_f64(&k1, "raw_open").unwrap_or(entry)
+        } else {
+            row_f64(&k1, "raw_close").unwrap_or(entry)
+        };
+        let exit_raw = if entry != 0.0 && entry_raw != 0.0 {
+            crate::modules::common::py_round(entry_raw * exit_px / entry, 3)
+        } else {
+            exit_px
+        };
+        tr.insert("entry_raw".into(), Value::from(entry_raw));
+        tr.insert("exit_raw".into(), Value::from(exit_raw));
         tr.insert("exit_reason".into(), Value::from(exit_reason));
         tr.insert("pnl".into(), Value::from(pnl));
         tr.insert(

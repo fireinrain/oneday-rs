@@ -367,15 +367,27 @@ pub async fn save_shareholders(
 
 /// 抓取单只股票的前复权日 K 线（对齐 `_fetch_daily_kline_akshare`）。
 pub async fn fetch_daily_kline(state: &AppState, code: &str) -> Option<Vec<RowMap>> {
+    fetch_daily_kline_full(state, code, false).await
+}
+
+pub async fn fetch_daily_kline_full(
+    state: &AppState,
+    code: &str,
+    full: bool,
+) -> Option<Vec<RowMap>> {
     throttle(&DAILY_TH, "日K线", 500, 1200).await;
-    let last = db::fetch_scalar_str(
-        &state.db,
-        "SELECT MAX(trade_date) FROM nt_market_data WHERE ts_code = ?",
-        &[db::DbVal::text(code)],
-    )
-    .await
-    .ok()
-    .flatten();
+    let last = if full {
+        None
+    } else {
+        db::fetch_scalar_str(
+            &state.db,
+            "SELECT MAX(trade_date) FROM nt_market_data WHERE ts_code = ?",
+            &[db::DbVal::text(code)],
+        )
+        .await
+        .ok()
+        .flatten()
+    };
     let today = crate::time::now_cn().format("%Y%m%d").to_string();
     let start = match last.filter(|s| !s.is_empty()) {
         Some(l) => match chrono::NaiveDate::parse_from_str(&l, "%Y%m%d") {
@@ -397,7 +409,7 @@ pub async fn fetch_daily_kline(state: &AppState, code: &str) -> Option<Vec<RowMa
         ),
         ("ut", "7eea3edcaed734bea9cbfc24409ed989".to_string()),
         ("klt", "101".to_string()),
-        ("fqt", "1".to_string()),
+        ("fqt", "0".to_string()),
         ("secid", secid),
         ("beg", start),
         ("end", today),

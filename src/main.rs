@@ -30,6 +30,8 @@ async fn main() {
     // 备份临时目录：启动即回收（残留任务状态只存在于内存）。
     oneday_rs::modules::data_admin::purge_backup_dir();
 
+    oneday_rs::modules::nationaltm::init_nt_kline_mode(&state).await;
+    oneday_rs::modules::data_admin::price_migrate::ensure_and_start(&state);
     // 启动检测/清理国家队 mock 样品数据（MOCK_MODE=false 时）
     if let Some(p) = oneday_rs::modules::nationaltm::mock::cleanup_mock_if_needed(&state).await {
         tracing::info!("启动清理：已移除国家投资 mock 样品数据 {}", p["deleted"]);
@@ -48,6 +50,7 @@ async fn main() {
     }
 
     let bind = state.config.bind.clone();
+    let shutdown_state = state.clone();
     let app = build_app(state);
     let addr: SocketAddr = match bind.parse() {
         Ok(a) => a,
@@ -65,7 +68,7 @@ async fn main() {
     };
     tracing::info!("oneday-rs 已启动: http://{addr}（OpenAPI: /api/docs）");
 
-    let shutdown = async {
+    let shutdown = async move {
         let ctrl_c = async {
             let _ = tokio::signal::ctrl_c().await;
         };
@@ -84,6 +87,8 @@ async fn main() {
             _ = terminate => {},
         }
         tracing::info!("收到退出信号，正在优雅关闭…");
+        let drained = shutdown_state.tasks.shutdown(None).await;
+        tracing::info!("任务池关闭完成（drained={drained}）");
     };
 
     if let Err(e) = axum::serve(

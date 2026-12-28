@@ -313,12 +313,19 @@ const klineOption = computed(() => {
   if (!g || (g.session.mode || 'daily') !== 'daily') return null
   const bars = g.bars
   const dates = bars.map((b) => b.date)
-  // 涨停标注：与前一根收盘比，游戏K线取自真实个股历史，口径同日K弹窗
-  const marks = bars.map((b, i) =>
-    i === 0
-      ? { price: null, sealed: false, touched: false }
-      : limitUpOf(bars[i - 1].close, b, g.shown_code, g.shown_name),
-  )
+  // 涨停标注：K 线展示用前复权，但涨停必须用「不复权原始价 + 除权参考价」。
+  // 新会话 bars 带 raw_*/ref_close；旧会话没有时退回复权价近似（保持兼容）。
+  const marks = bars.map((b, i) => {
+    const anyB = b as any
+    const base = anyB.ref_close ?? (i > 0 ? ((bars[i - 1] as any).raw_close ?? bars[i - 1].close) : null)
+    if (base == null) return { price: null, sealed: false, touched: false }
+    return limitUpOf(
+      base,
+      { close: anyB.raw_close ?? b.close, high: anyB.raw_high ?? b.high },
+      g.shown_code,
+      g.shown_name,
+    )
+  })
   const candle = bars.map((b, i) => {
     const base = [b.open, b.close, b.low, b.high]
     const m = marks[i]
@@ -345,8 +352,10 @@ const klineOption = computed(() => {
     if (!b) return ''
     const { open: o, high: h, low: l, close: c } = b
     const prev = i > 0 ? bars[i - 1].close : null
+    const pct = (b as any).pct
     let s = `日期：${fmtDate(dates[i])}`
-    if (prev) s += `<br/>涨跌幅：${((c - prev) / prev * 100).toFixed(2)}%`
+    if (pct != null) s += `<br/>涨跌幅：${Number(pct).toFixed(2)}%`
+    else if (prev) s += `<br/>涨跌幅：${((c - prev) / prev * 100).toFixed(2)}%`
     s += `<br/>开盘：${o} 高：${h}<br/>低：${l} 收：${c}`
     const m = marks[i]
     if (m?.price != null && m.touched) {

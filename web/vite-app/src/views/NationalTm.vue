@@ -451,11 +451,14 @@ const klineChartOption = computed(() => {
   const volumes = klines.map(k => k.volume)
   const colors = closes.map((cl, i) => cl >= opens[i] ? '#52c41a' : '#f5222d')
   // 涨停标注：ts_code 形如 600519.SH，取前 6 位判板块；封板粗金边+▲，触板细金边
+  // K 线是前复权展示价，涨停必须用不复权原始价 + 除权参考价（ref_close）判：
+  // 除权日按前收硬比会漏标/误标。
   const GOLD = usePalette().gold
   const code = plainCode(selectedStock.value.fundamentals?.ts_code || '')
-  const marks = klines.map((k, i) =>
-    i === 0 ? { price: null, sealed: false, touched: false } : limitUpOf(klines[i - 1].close, k, code),
-  )
+  const marks = klines.map((k, i) => {
+    const base = k.ref_close ?? (i > 0 ? (klines[i - 1].raw_close ?? klines[i - 1].close) : null)
+    return limitUpOf(base, { close: k.raw_close ?? k.close, high: k.raw_high ?? k.high }, code)
+  })
   const candle = klines.map((k, i) => {
     const base = [k.open, k.close, k.low, k.high]
     const m = marks[i]
@@ -979,7 +982,7 @@ watch(activeConfidences, () => { pagination.value.page = 1; loadOverview(); load
               <tbody>
                 <tr v-for="hc in selectedHistoryCosts" :key="hc.holder_name">
                   <td class="holder-cell" :title="hc.holder_name">{{ hc.holder_name }}</td>
-                  <td class="mono up">{{ fmtPrice(hc.hist_cost) }}</td>
+                  <td class="mono up" :title="`最新前复权口径；原始回溯成本（${hc.basis_date || '基准日'}）：${fmtPrice(hc.hist_cost)}`">{{ fmtPrice(hc.hist_cost_latest ?? hc.hist_cost) }}</td>
                   <td class="mono">{{ hc.first_buy_date || '—' }}</td>
                   <td class="mono">{{ hc.total_shares ? hc.total_shares.toFixed(1) : '—' }}</td>
                   <td class="mono">{{ hc.total_invest ? fmtAmount(hc.total_invest) : '—' }}</td>

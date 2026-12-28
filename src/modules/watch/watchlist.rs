@@ -191,9 +191,80 @@ async fn list_watchlist(
             }
         }
     }
+    attach_since_pct(&state, &mut items).await;
     Ok(success(
         json!({"items": items, "market_status": market_status()}),
     ))
+}
+
+async fn attach_since_pct(state: &AppState, items: &mut [RowMap]) {
+    let need: Vec<String> = items
+        .iter()
+        .filter(|i| {
+            i.get("add_price")
+                .and_then(Value::as_f64)
+                .map(|v| v != 0.0)
+                .unwrap_or(false)
+                && i.get("quote")
+                    .and_then(|q| q.get("price"))
+                    .and_then(Value::as_f64)
+                    .is_some()
+        })
+        .map(|i| {
+            i.get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    let series_map = if need.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        let codes: Vec<String> = items
+            .iter()
+            .filter_map(|i| i.get("code").and_then(Value::as_str).map(str::to_string))
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        crate::store::load_factor_series(&state.db, &codes)
+            .await
+            .unwrap_or_default()
+    };
+    for i in items.iter_mut() {
+        i.insert("since_pct".into(), Value::Null);
+        let code = i
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let ap = i.get("add_price").and_then(Value::as_f64);
+        let qp = i
+            .get("quote")
+            .and_then(|q| q.get("price"))
+            .and_then(Value::as_f64);
+        let (Some(ap), Some(mut qp)) = (ap, qp) else {
+            continue;
+        };
+        if ap <= 0.0 || !need.contains(&code) {
+            continue;
+        }
+        let created = i.get("created_at").and_then(Value::as_str).unwrap_or("");
+        let add_date: String = created
+            .chars()
+            .take(10)
+            .collect::<String>()
+            .replace('-', "");
+        if let Some(series) = series_map.get(&code) {
+            if add_date.len() == 8 && add_date.bytes().all(|b| b.is_ascii_digit()) {
+                let f_add = series.at(&add_date);
+                if f_add > 0.0 {
+                    qp = qp * series.latest() / f_add;
+                }
+            }
+        }
+        let val = crate::modules::common::py_round((qp / ap - 1.0) * 100.0, 2);
+        i.insert("since_pct".into(), json!(val));
+    }
 }
 
 async fn add_watchlist(

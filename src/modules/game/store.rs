@@ -186,8 +186,13 @@ pub async fn save_bars(state: &AppState, sid: i64, bars: &[RowMap]) -> AppResult
     let rows: Vec<RowMap> = bars
         .iter()
         .map(|b| {
-            let mut r = b.clone();
+            let mut r = RowMap::new();
             r.insert("session_id".into(), Value::from(sid));
+            for k in [
+                "day", "date", "open", "high", "low", "close", "volume", "amount",
+            ] {
+                r.insert(k.into(), b.get(k).cloned().unwrap_or(Value::Null));
+            }
             r
         })
         .collect();

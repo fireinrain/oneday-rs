@@ -399,7 +399,7 @@ async fn refresh_task(
 
 async fn refresh(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
     user.require_perm("data:write")?;
-    let tid = engine::submit_refresh(&state, CATCH_UP_LOOKBACK);
+    let tid = engine::submit_refresh(&state, CATCH_UP_LOOKBACK)?;
     Ok(success(json!({"task_id": tid, "status": "running"})))
 }
 
@@ -450,7 +450,7 @@ async fn catch_up(
     ApiQuery(q): ApiQuery<CatchUpQuery>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("data:write")?;
-    let tid = engine::submit_catch_up(&state, q.start, q.end, q.lookback);
+    let tid = engine::submit_catch_up(&state, q.start, q.end, q.lookback)?;
     Ok(success(json!({"task_id": tid, "status": "running"})))
 }
 
@@ -548,6 +548,14 @@ async fn confirm_entry(
             ),
             ("entered_price", entry.clone()),
             ("entered_stop", stop),
+            (
+                "entered_raw",
+                t.get("entry_raw").cloned().unwrap_or(Value::Null),
+            ),
+            (
+                "entered_stop_raw",
+                t.get("entry_stop_raw").cloned().unwrap_or(Value::Null),
+            ),
             ("peak_price", entry),
             ("trailing_active", Value::Bool(false)),
         ],
@@ -583,6 +591,10 @@ async fn manual_exit(
             (
                 "exit_price",
                 t.get("latest_close").cloned().unwrap_or(Value::Null),
+            ),
+            (
+                "exit_raw",
+                t.get("latest_raw").cloned().unwrap_or(Value::Null),
             ),
         ],
     );

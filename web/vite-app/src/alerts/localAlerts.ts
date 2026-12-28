@@ -67,6 +67,8 @@ export interface AlertEvent {
   fired_at: string
   /** 0 未读 / 1 已读 */
   ack: number
+  /** 来源：自选预警不填（保持旧记录兼容），市场趋势报警填 fund / index */
+  source?: 'fund' | 'index'
 }
 
 export interface AlertSettings {
@@ -79,6 +81,10 @@ export interface AlertSettings {
   voice: boolean
   /** 盘口异动语音播报（盘面动态页的异动推送），默认关：异动 5s 一刷，默认开会吵 */
   changeVoice: boolean
+  /** 资金走势报警（资金趋势页的实时资金曲线趋势），默认开：只在明显下坡时响一次 */
+  fundTrendAlert: boolean
+  /** 指数分时报警（每日复盘的大盘实时分时走势），默认开 */
+  indexTrendAlert: boolean
   /** 语音语言，如 zh-CN；空 = 自动挑中文音色 */
   voiceLang: string
   /** 具体音色的 voiceURI；空 = 该语言下第一个 */
@@ -108,8 +114,8 @@ const KEEP_DAYS = 30
 /** 涨速口径：5 分钟，样本保留 10 分钟 */
 const SPEED_WINDOW_SEC = 300
 const SAMPLE_KEEP_SEC = 600
-/** 自动判定间隔。服务端 quote 缓存 5s，取 6s 折中，避免空转打接口 */
-const TICK_MS = 6000
+/** 自动判定间隔。服务端 quote 缓存 5s，正好对齐，避免空转打接口 */
+const TICK_MS = 5000
 /** 多标签页「主判定者」租约：只有租约持有者自动判定，避免同一条件在 N 个标签页里重复提醒 */
 const LEADER_KEY = 'ffs-alert-leader-v1'
 const LEADER_TTL_MS = 15000
@@ -237,6 +243,9 @@ function loadSettings(): AlertSettings {
     voice: s.voice !== false,
     // 旧配置里没有这个字段，按「关」处理：不能给老用户突然加一路播报
     changeVoice: s.changeVoice === true,
+    // 这两路是新功能且只在「趋势明显走弱」时响（自带冷却），默认开才有意义
+    fundTrendAlert: s.fundTrendAlert !== false,
+    indexTrendAlert: s.indexTrendAlert !== false,
     voiceLang: typeof s.voiceLang === 'string' ? s.voiceLang : '',
     voiceURI: typeof s.voiceURI === 'string' ? s.voiceURI : '',
   }
@@ -247,6 +256,11 @@ export const events = ref<AlertEvent[]>(loadEvents())
 export const settings = ref<AlertSettings>(loadSettings())
 /** 页内弹窗队列（AlertCenter 渲染，8s 自动消失） */
 export const toasts = ref<AlertEvent[]>([])
+/**
+ * 页内常驻提示条（资金/指数曲线报警在对应卡片里显示的那一条）。
+ * 与 toasts 分开：toast 会自己消失，这一条要等曲线回正才撤，且只在触发它的页面可见。
+ */
+export const trendNotes = ref<Record<string, string>>({})
 export const marketStatus = ref<'open' | 'lunch' | 'closed'>(cnMarketStatus())
 export const scanning = ref(false)
 export const lastScanAt = ref<number | null>(null)
@@ -873,7 +887,7 @@ export interface SpeakResult {
  * - 预警 / 试听在播 → 异动不插队，过期信息不补播；
  * - 异动在播 → 新异动可打断旧异动（以最新为准）。
  */
-type SpeakKind = 'alert' | 'change' | 'preview'
+type SpeakKind = 'alert' | 'change' | 'trend' | 'preview'
 
 let speakKind: SpeakKind | null = null
 /** 估算播完时刻：Chrome 的 speak 不保证触发 end，不能靠事件清理状态 */
@@ -981,6 +995,196 @@ export function previewChange(): PreviewResult {
   return {
     sample,
     beep: false, // 异动试听只播报，不叠提示音
+    speech: r.ok,
+    voice: r.voice,
+    reason: r.ok ? '' : speechOk ? '语音合成调用失败' : '当前浏览器不支持语音合成（Web Speech）',
+  }
+}
+
+// ---------------------------------------------------------------- 市场趋势报警（资金 / 指数曲线下坡）
+
+/**
+ * 两路「曲线走弱」报警：资金趋势页的主力/大单净流入曲线、每日复盘的大盘指数分时。
+ *
+ * 与自选预警的差别：不挂在某个条件规则上，而是页面每轮拿到新数据时判一次
+ * 「最新一段是否在明显下坡」。所以这里负责三件事：
+ * 1. 冷却与「重新下坡才再响」的滞回（rearm），避免一路阴跌时每隔一轮就喊；
+ * 2. 写进同一份 events/toasts，预警中心能看见（source 标记区分来源）；
+ * 3. 走同一套提示音 + 本机 TTS + 桌面通知，但文案前缀必须分得清：
+ *    资金叫「资金走势」，指数叫「指数分时」，用户闭着眼也能听出是哪一路。
+ *
+ * **必须点名**：只有用户正盯着（或至少标签页可见）的那页才报警。
+ * 直接调 api 的后台判定会拿全站行情乱喊，这里采用「页面驱动的推送式判定」。
+ */
+export type TrendKind = 'fund' | 'index'
+
+interface TrendState {
+  /** 上一次是否处于「明显下坡」；滞回：先走平再下坡才算新的一次 */
+  down: boolean
+  firedAt: number
+  /** 每只曲线各自的格子上次变化值，用于文字里说「又少走了多少」 */
+  lastVal: number | null
+  lastTxt: string
+}
+
+const TREND_KEY = 'ffs-trend-alert-v1'
+const TREND_COOLDOWN_MS = 180000
+const TREND_HYSTERESIS_MS = 90000
+
+function trendStates(): Record<string, TrendState> {
+  return readJson<Record<string, TrendState>>(TREND_KEY, {}) || {}
+}
+
+function saveTrendStates(m: Record<string, TrendState>): void {
+  writeJson(TREND_KEY, m)
+}
+
+function setTrendNote(key: string, text: string): void {
+  trendNotes.value = { ...trendNotes.value, [key]: text }
+}
+
+function clearTrendNote(key: string): void {
+  if (!(key in trendNotes.value)) return
+  const m = { ...trendNotes.value }
+  delete m[key]
+  trendNotes.value = m
+}
+
+/** 页面切走/卸载时把自己写下的提示条撤掉，避免下次回来还挂着昨天那条 */
+export function clearTrendNotes(keys: string[]): void {
+  const m = { ...trendNotes.value }
+  let dirty = false
+  for (const k of keys) {
+    if (k in m) {
+      delete m[k]
+      dirty = true
+    }
+  }
+  if (dirty) trendNotes.value = m
+}
+
+/** 读某一类（fund / index）当前的提示条；文案已做过空白清洗，空串 = 没有报警 */
+export function trendNoteOf(kind: TrendKind): string {
+  const prefix = kind === 'fund' ? 'fund:' : 'index:'
+  return Object.entries(trendNotes.value)
+    .filter(([k, v]) => k.startsWith(prefix) && String(v || '').trim())
+    .map(([, v]) => v)
+    .join('；')
+}
+
+export interface TrendPing {
+  /** 曲线唯一键，如 `fund:main`、`index:000001` */
+  key: string
+  /** 展示名：资金曲线叫「主力净流入」，指数叫「上证指数」 */
+  name: string
+  /** 曲线值是否在下坡 */
+  falling: boolean
+  /** 强度 0~1（斜率越陡越大），用于文案措辞 */
+  strength: number
+  /** 最近一点的值，供记录里展示（资金单位亿元，指数单位%） */
+  value: number | null
+  /** 用户能看懂的趋势描述，例如「近 5 分钟回落 -1.2 亿」 */
+  detail: string
+}
+
+/**
+ * 一轮推送。返回本轮真正响了的条数。
+ *
+ * `kind` 只影响文案与设置开关；`pings` 是该页所有曲线的判定结果。
+ */
+export function marketTrendAlert(kind: TrendKind, pings: TrendPing[]): number {
+  const on = kind === 'fund' ? settings.value.fundTrendAlert : settings.value.indexTrendAlert
+  if (!on || !pings.length) return 0
+  const now = cnNow().getTime()
+  const m = trendStates()
+  let fired = 0
+
+  for (const p of pings) {
+    const st: TrendState = m[p.key] || { down: false, firedAt: 0, lastVal: null, lastTxt: '' }
+    if (!p.falling) {
+      // 曲线回正/走平：允许下一次下坡重新报警
+      st.down = false
+      st.lastVal = p.value
+      m[p.key] = st
+      clearTrendNote(p.key)
+      continue
+    }
+    const cooldownOk = now - st.firedAt >= TREND_COOLDOWN_MS
+    const rearmOk = !st.down || now - st.firedAt >= TREND_HYSTERESIS_MS
+    st.down = true
+    st.lastVal = p.value
+    if (!cooldownOk || !rearmOk) {
+      m[p.key] = st
+      continue
+    }
+    st.firedAt = now
+    st.lastTxt = p.detail
+    m[p.key] = st
+    emitTrend(kind, p)
+    fired += 1
+  }
+
+  saveTrendStates(m)
+  return fired
+}
+
+const TREND_SOURCE: Record<TrendKind, { label: string; prefix: string; tip: string }> = {
+  fund: {
+    label: '资金走势',
+    prefix: '资金走势',
+    tip: '主力资金正在流出，注意风险',
+  },
+  index: {
+    label: '指数分时',
+    prefix: '指数分时',
+    tip: '指数分时走弱，注意风险',
+  },
+}
+
+function emitTrend(kind: TrendKind, p: TrendPing): void {
+  const meta = TREND_SOURCE[kind]
+  const ev: AlertEvent = {
+    id: nextId(events.value),
+    code: p.key,
+    name: p.name,
+    rule_type: null,
+    source: kind,
+    message: `${meta.prefix}报警 · ${p.detail}，${meta.tip}`,
+    price: null,
+    pct: kind === 'index' ? p.value : null,
+    fired_at: fmtDateTime(cnNow()),
+    ack: 0,
+  }
+  events.value = [ev, ...events.value]
+  persistEvents()
+  playBeep()
+  if (settings.value.voice) speak(`${p.name}，${speechText(ev.message)}`, 'trend')
+  desktopNotify(ev)
+  pushToast(ev)
+}
+
+/** 资金走势试听：显式点击不受开关限制 */
+export function previewFundTrend(): PreviewResult {
+  const sample = { name: '主力净流入', message: '近 5 分钟回落 -3.2 亿，主力资金正在流出，注意风险' }
+  const beeped = beep(true)
+  const r = speak(`${sample.name}，${speechText(sample.message)}`, 'preview')
+  return {
+    sample,
+    beep: beeped,
+    speech: r.ok,
+    voice: r.voice,
+    reason: r.ok ? '' : speechOk ? '语音合成调用失败' : '当前浏览器不支持语音合成（Web Speech）',
+  }
+}
+
+/** 指数分时试听 */
+export function previewIndexTrend(): PreviewResult {
+  const sample = { name: '上证指数', message: '近 5 分钟回落 -0.42%，指数分时走弱，注意风险' }
+  const beeped = beep(true)
+  const r = speak(`${sample.name}，${speechText(sample.message)}`, 'preview')
+  return {
+    sample,
+    beep: beeped,
     speech: r.ok,
     voice: r.voice,
     reason: r.ok ? '' : speechOk ? '语音合成调用失败' : '当前浏览器不支持语音合成（Web Speech）',
@@ -1192,7 +1396,7 @@ export async function scan(force = false) {
     if (!fired && !scanNote.value) scanNote.value = `已检查 ${checked} 只，无触发`
     return { rules: enabled.length, checked, fired, skipped: null }
   } catch (e: any) {
-    scanNote.value = e?.response?.data?.detail || e?.message || '判定失败'
+    scanNote.value = e?.message || '判定失败'
     return { rules: enabled.length, checked, fired, skipped: 'error' as const }
   } finally {
     ticking = false

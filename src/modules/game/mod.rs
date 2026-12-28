@@ -133,6 +133,18 @@ fn bars_from_rows(rows: &[RowMap], days: i64) -> Vec<RowMap> {
             for k in ["date", "open", "high", "low", "close", "volume", "amount"] {
                 r.insert(k.into(), b.get(k).cloned().unwrap_or(Value::Null));
             }
+            for k in [
+                "raw_open",
+                "raw_high",
+                "raw_low",
+                "raw_close",
+                "ref_close",
+                "pct",
+            ] {
+                if let Some(v) = b.get(k) {
+                    r.insert(k.into(), v.clone());
+                }
+            }
             r
         })
         .collect()
@@ -189,9 +201,10 @@ async fn pick_daily(state: &AppState) -> AppResult<(String, String, Vec<RowMap>)
         {
             continue;
         }
-        let rows = crate::store::get_kline(&state.db, &code, "19000101", "21000101")
-            .await
-            .unwrap_or_default();
+        let rows =
+            crate::store::get_kline_adjust(&state.db, &code, "19000101", "21000101", "qfq", None)
+                .await
+                .unwrap_or_default();
         if rows.len() < 20 {
             continue;
         }
@@ -265,7 +278,10 @@ async fn create_game(state: &AppState, req: GameNewRequest) -> AppResult<Value> 
         (name, bars, date.clone(), date)
     } else {
         let (name, rows) = if !code.is_empty() {
-            let rows = crate::store::get_kline(&state.db, &code, "19000101", "21000101").await?;
+            let rows = crate::store::get_kline_adjust(
+                &state.db, &code, "19000101", "21000101", "qfq", None,
+            )
+            .await?;
             if rows.len() < 5 {
                 return Err(AppError::bad_request(
                     "该股票无本地日线，请先在『数据』页抓取该股票区间",
@@ -338,7 +354,7 @@ async fn new_game(
     let st = state.clone();
     let tid = state
         .tasks
-        .submit(|| async move { create_game(&st, req).await });
+        .submit(|| async move { create_game(&st, req).await })?;
     Ok(success(json!({"task_id": tid, "status": "running"})))
 }
 
