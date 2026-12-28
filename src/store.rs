@@ -591,17 +591,28 @@ pub async fn fetch_kline_tx_rows(
         "sz"
     };
     let key = format!("{prefix}{code}");
+    let tx_url = std::env::var("TENCENT_KLINE_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get".to_string());
+    fetch_kline_tx_rows_url(http, &tx_url, &key, code, start, end).await
+}
+
+async fn fetch_kline_tx_rows_url(
+    http: &reqwest::Client,
+    tx_url: &str,
+    key: &str,
+    code: &str,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+) -> AppResult<Vec<RowMap>> {
     let param = format!(
         "{key},day,{}, {},640,",
         start.format("%Y-%m-%d"),
         end.format("%Y-%m-%d")
     );
-    let tx_url = std::env::var("TENCENT_KLINE_URL")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get".to_string());
     let v: Value = http
-        .get(&tx_url)
+        .get(tx_url)
         .query(&[("param", param)])
         .timeout(std::time::Duration::from_secs(15))
         .send()
@@ -1221,10 +1232,11 @@ mod tx_fixture_tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        std::env::set_var("TENCENT_KLINE_URL", format!("http://{addr}/fqkline"));
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let rows = fetch_kline_tx_rows(
+        let rows = fetch_kline_tx_rows_url(
             &http,
+            &format!("http://{addr}/fqkline"),
+            "sh600000",
             "600000",
             chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
             chrono::NaiveDate::from_ymd_opt(2025, 1, 4).unwrap(),

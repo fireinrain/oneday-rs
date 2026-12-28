@@ -134,9 +134,11 @@ pub fn parse_em_factor_klines(raw_klines: &[Value], hfq_klines: &[Value]) -> Vec
 
 async fn fetch_sina(http: &reqwest::Client, code: &str, kind: &str) -> Option<Vec<(String, f64)>> {
     let sym = sina_symbol(code);
-    let url = SINA_FACTOR_URL
-        .replace("{sym}", &sym)
-        .replace("{kind}", kind);
+    let template = std::env::var("SINA_FACTOR_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| SINA_FACTOR_URL.to_string());
+    let url = template.replace("{sym}", &sym).replace("{kind}", kind);
     let resp = http
         .get(url)
         .header("User-Agent", "Mozilla/5.0")
@@ -168,8 +170,14 @@ async fn fetch_em(http: &reqwest::Client, code: &str) -> Option<Vec<(String, f64
         let http = http.clone();
         let secid = secid.clone();
         async move {
+            let em_url = std::env::var("EASTMONEY_FACTOR_URL")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| {
+                    "https://push2his.eastmoney.com/api/qt/stock/kline/get".to_string()
+                });
             let resp = http
-                .get("https://push2his.eastmoney.com/api/qt/stock/kline/get")
+                .get(em_url)
                 .header("User-Agent", "Mozilla/5.0")
                 .query(&[
                     ("secid", secid.as_str()),

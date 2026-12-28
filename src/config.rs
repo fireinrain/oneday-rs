@@ -234,6 +234,47 @@ impl Config {
         }
     }
 
+    #[cfg(test)]
+    pub fn for_test(data_dir: &Path, database_url: String) -> Self {
+        let _ = fs::create_dir_all(data_dir);
+        let cache_dir = data_dir.join("cache");
+        let _ = fs::create_dir_all(&cache_dir);
+        Self {
+            base_dir: data_dir.to_path_buf(),
+            config_path: data_dir.join("config.toml"),
+            data_dir: data_dir.to_path_buf(),
+            db_path: data_dir.join("stock.db"),
+            cache_dir,
+            database_url,
+            default_rolling_days: 30,
+            hot_rank_keep_days: 30,
+            fetch_retry_max: 2,
+            fetch_retry: 1,
+            fetch_timeout: 5,
+            ff_fetch_budget: 30.0,
+            ff_breaker_fails: 3,
+            ff_breaker_cooldown: 60.0,
+            admin_email: "admin@example.com".into(),
+            admin_password: "admin123".into(),
+            allow_legacy_token: false,
+            cors_allow_origins: Vec::new(),
+            login_max_fails: 5,
+            login_ip_max_fails: 20,
+            login_window_sec: 900,
+            ths_session_dir: String::new(),
+            ths_username: String::new(),
+            ths_password: String::new(),
+            ths_limit_codes: String::new(),
+            report_dir: data_dir.join("stock-report"),
+            web_dist: data_dir.join("web"),
+            bind: "127.0.0.1:0".into(),
+            github_token: String::new(),
+            github_repo: String::new(),
+            nationaltm_mock: false,
+            raw: toml::Value::Table(Default::default()),
+        }
+    }
+
     pub fn get_str(raw: &toml::Value, section: &str, key: &str) -> Option<String> {
         let v = raw.get(section)?.get(key)?;
         match v {

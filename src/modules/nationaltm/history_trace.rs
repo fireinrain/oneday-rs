@@ -47,7 +47,10 @@ fn em_client(state: &AppState) -> &reqwest::Client {
 
 /// 从东财拉取单只股票的历史十大股东数据（对齐 `_fetch_history_holders`）。
 pub async fn fetch_history_holders(state: &AppState, secucode: &str) -> Vec<Value> {
-    let url = "https://datacenter.eastmoney.com/securities/api/data/get";
+    let url = std::env::var("EASTMONEY_HISTORY_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "https://datacenter.eastmoney.com/securities/api/data/get".to_string());
     let mut out: Vec<Value> = Vec::new();
     for rpt_type in ["RPT_F10_EH_HOLDERS", "RPT_F10_EH_FREEHOLDERS"] {
         let ms = 300 + (rand::random::<u64>() % (TRACE_DELAY_MAX - TRACE_DELAY_MIN + 1));
@@ -65,7 +68,7 @@ pub async fn fetch_history_holders(state: &AppState, secucode: &str) -> Vec<Valu
             ("client", "WEB"),
         ];
         let resp = em_client(state)
-            .get(url)
+            .get(&url)
             .header("Referer", "https://datacenter.eastmoney.com/")
             .header(
                 "User-Agent",

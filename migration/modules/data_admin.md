@@ -143,3 +143,10 @@
   - 状态/开始响应补充 `dialect` 与 `backup_type` 字段，与源一致；`bytes` 大小、取消、60 分钟过期、下载清理语义保持一致。
 - 真实容器验证（MySQL 8 @13306 / PostgreSQL 17 @15432）：自动建表 49 张、`schema_version=2`；备份 zip 生成与下载；解压后 `schema.sql` + `data.sql` 恢复到新库成功（49 表、管理员与 smoke 数据完整）；108 个 GET 仅 3 个预期外部源 503；diary/watchlist/portfolio/users 写流程两库响应一致。
 - 迁移：启动自动执行 `apply_table_schema → migrate_legacy → apply_index_schema → ensure_indexes → meta.schema_version`，设计见 `migration/DB_MIGRATION.md`。
+
+## 自动价格迁移离线夹具验收（补充）
+- `price_migrate::tests::offline_fixture_daily_nt_history_migration` 使用 SQLite 临时库 + Axum mock（腾讯日K、东财国家队日K、新浪复权因子、东财历史股东）端到端覆盖：
+  - daily 80% 护栏（8/11 完成时不丢弃失败票）、`mkraw:done` 断点跳过、旧 `amount/turnover` 保留、失败轮次达阈值且完成度 >=80% 后丢弃失败票并清标记、最终切换 `raw`；
+  - 国家队日K全量重抓替换、原始量价入库、因子同步、`nt_kline_price_mode` 切换 `raw`；
+  - 历史成本 `basis_date IS NULL` 触发 `needs_basis_upgrade`，考古重算写入 `basis_date` 并消除待升级状态。
+- 真实 1.8GB 存量库 + 在线外部源验收仍记 `NEEDS_CONFIRMATION.md` Q-016/Q-023。

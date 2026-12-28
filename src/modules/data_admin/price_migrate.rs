@@ -689,3 +689,463 @@ pub async fn reset_markers(pool: &sqlx::AnyPool) {
     let _ = crate::store::delete_meta_prefix(pool, "mkraw:").await;
     let _ = crate::store::delete_meta_prefix(pool, "ntmkraw:").await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::state::AppState;
+    use axum::{
+        extract::{Query, State},
+        routing::get,
+        Json, Router,
+    };
+    use std::collections::HashSet;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Default)]
+    struct MockCfg {
+        fail_codes: Mutex<HashSet<String>>,
+    }
+
+    async fn kline_handler(
+        State(cfg): State<Arc<MockCfg>>,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> Json<Value> {
+        let param = q.get("param").cloned().unwrap_or_default();
+        let key = param.split(',').next().unwrap_or("sh600000").to_string();
+        let code = key.chars().skip(2).collect::<String>();
+        let fail = cfg.fail_codes.lock().unwrap().contains(&code);
+        let rows = if fail {
+            vec![vec!["2024-01-02", "9.00", "9.50", "9.60", "8.90", "1000"]]
+        } else {
+            vec![
+                vec!["2024-01-02", "10.00", "10.50", "10.60", "9.90", "1000"],
+                vec!["2024-01-03", "10.50", "11.00", "11.10", "10.40", "1200"],
+            ]
+        };
+        Json(json!({"data": {key.clone(): {"day": rows}}}))
+    }
+
+    async fn nt_kline_handler() -> Json<Value> {
+        Json(json!({"data": {"klines": [
+            "2024-01-02,10.00,10.50,10.60,9.90,1000,1000000",
+            "2024-01-03,10.50,11.00,11.10,10.40,2000,2000000"
+        ]}}))
+    }
+
+    async fn sina_factor_handler() -> String {
+        "var x = {\"data\":[{\"d\":\"2024-01-02\",\"f\":\"1.25\"}]};".to_string()
+    }
+
+    async fn history_handler() -> Json<Value> {
+        Json(json!({"result": {"data": [
+            {"END_DATE": "2024-01-03 00:00:00", "HOLDER_NAME": "测试机构", "HOLD_NUM": "100000"}
+        ]}}))
+    }
+
+    async fn new_state(label: &str) -> AppState {
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "oneday-price-migrate-{}-{}-{}",
+            std::process::id(),
+            label,
+            seq
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let db_file = dir.join("stock.db");
+        let url = format!("sqlite://{}?mode=rwc", db_file.display());
+        let cfg = Config::for_test(&dir, url);
+        AppState::new(cfg).await.expect("test app state")
+    }
+
+    fn daily_row(code: &str, date: &str, close: f64) -> crate::db::RowMap {
+        crate::db::RowMap::from_iter([
+            ("code".to_string(), json!(code)),
+            ("date".to_string(), json!(date)),
+            ("open".to_string(), json!(close * 0.99)),
+            ("close".to_string(), json!(close)),
+            ("high".to_string(), json!(close * 1.01)),
+            ("low".to_string(), json!(close * 0.98)),
+            ("volume".to_string(), json!(500.0)),
+            ("amount".to_string(), json!(123456.0)),
+            ("turnover".to_string(), json!(0.025)),
+        ])
+    }
+
+    async fn seed_daily(st: &AppState, codes: &[String]) {
+        crate::store::clear_price_mode_cache();
+        let mut rows = Vec::new();
+        for c in codes {
+            rows.push(daily_row(c, "20240102", 99.0));
+            rows.push(daily_row(c, "20240103", 98.0));
+        }
+        db::upsert_many(&st.db, "daily_kline", &rows, &["code", "date"])
+            .await
+            .unwrap();
+        db::set_meta(&st.db, "kline_price_mode", "legacy_qfq")
+            .await
+            .unwrap();
+    }
+
+    fn codes_11() -> Vec<String> {
+        (0..11).map(|i| format!("6000{:02}", i)).collect()
+    }
+
+    #[tokio::test]
+    async fn offline_fixture_daily_nt_history_migration() {
+        let mock_cfg = Arc::new(MockCfg::default());
+        let app = Router::new()
+            .route("/fqkline", get(kline_handler))
+            .route("/ntkline", get(nt_kline_handler))
+            .route("/company/{*rest}", get(sina_factor_handler))
+            .route("/history", get(history_handler))
+            .with_state(mock_cfg.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        std::env::set_var("TENCENT_KLINE_URL", format!("{base}/fqkline"));
+        std::env::set_var("EASTMONEY_KLINE_URL", format!("{base}/ntkline"));
+        std::env::set_var(
+            "SINA_FACTOR_URL",
+            format!("{base}/company/{{sym}}/{{kind}}.js"),
+        );
+        std::env::set_var("EASTMONEY_HISTORY_URL", format!("{base}/history"));
+        std::env::set_var("EASTMONEY_FACTOR_URL", format!("{base}/emfactor"));
+        std::env::set_var("PRICE_MIGRATE_RETRY_SEC", "0");
+
+        // 1) 80% 护栏：11 只中 3 只失败（8/11 < 80%），即使达到失败轮次也不自动丢弃
+        let st_guard = new_state("guard").await;
+        let codes = codes_11();
+        seed_daily(&st_guard, &codes).await;
+        {
+            let mut f = mock_cfg.fail_codes.lock().unwrap();
+            f.clear();
+            f.extend(
+                ["600008", "600009", "600010"]
+                    .into_iter()
+                    .map(str::to_string),
+            );
+        }
+        let r = migrate_daily_round(&st_guard, Some(1)).await;
+        assert_eq!(r["status"], "partial");
+        assert_eq!(r["codes"], 11);
+        assert_eq!(r["ok"], 8);
+        assert_eq!(r["failed"], 3);
+        assert_eq!(r["dropped"], 0);
+        assert_eq!(r["remaining"], 3);
+        assert_eq!(
+            db::get_meta(&st_guard.db, "mkraw:failn:600008")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            db::count(
+                &st_guard.db,
+                "SELECT COUNT(*) FROM daily_kline WHERE code = ?",
+                &[DbVal::text("600008")]
+            )
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            crate::store::kline_price_mode(&st_guard.db).await.unwrap(),
+            "migrating"
+        );
+        // 成功票已写入原始价并清理旧值；失败票仍保留旧数据等待下轮
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_guard.db,
+                "SELECT close FROM daily_kline WHERE code = ? AND date = ?",
+                &[DbVal::text("600000"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(10.5)
+        );
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_guard.db,
+                "SELECT close FROM daily_kline WHERE code = ? AND date = ?",
+                &[DbVal::text("600008"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(99.0)
+        );
+
+        // 2) 断点标记：已标记 mkraw:done 的票跳过，不被重新覆盖
+        let st_resume = new_state("resume").await;
+        let pair = vec!["600000".to_string(), "600001".to_string()];
+        seed_daily(&st_resume, &pair).await;
+        db::set_meta(&st_resume.db, "mkraw:done:600001", "1")
+            .await
+            .unwrap();
+        mock_cfg.fail_codes.lock().unwrap().clear();
+        let r = migrate_daily_round(&st_resume, None).await;
+        assert_eq!(r["status"], "migrated");
+        assert_eq!(r["processed"], 1);
+        assert_eq!(r["ok"], 1);
+        assert!(db::get_meta(&st_resume.db, "mkraw:done:600001")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_resume.db,
+                "SELECT close FROM daily_kline WHERE code = ? AND date = ?",
+                &[DbVal::text("600001"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(99.0)
+        );
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_resume.db,
+                "SELECT close FROM daily_kline WHERE code = ? AND date = ?",
+                &[DbVal::text("600000"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(10.5)
+        );
+        // 重抓结果 null 的 amount/turnover 保留旧辅助字段
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_resume.db,
+                "SELECT amount FROM daily_kline WHERE code = ? AND date = ?",
+                &[DbVal::text("600000"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(123456.0)
+        );
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_resume.db,
+                "SELECT turnover FROM daily_kline WHERE code = ? AND date = ?",
+                &[DbVal::text("600000"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(0.025)
+        );
+        assert_eq!(
+            crate::store::kline_price_mode(&st_resume.db).await.unwrap(),
+            "raw"
+        );
+
+        // 3) 失败轮次达到阈值且完成度 >= 80%：丢弃失败票并最终切换 raw
+        let st_drop = new_state("drop").await;
+        seed_daily(&st_drop, &codes).await;
+        mock_cfg.fail_codes.lock().unwrap().clear();
+        mock_cfg
+            .fail_codes
+            .lock()
+            .unwrap()
+            .insert("600010".to_string());
+        let r = migrate_daily_round(&st_drop, Some(1)).await;
+        assert_eq!(r["status"], "migrated");
+        assert_eq!(r["dropped"], 1);
+        assert_eq!(r["remaining"], 0);
+        assert_eq!(
+            db::count(
+                &st_drop.db,
+                "SELECT COUNT(*) FROM daily_kline WHERE code = ?",
+                &[DbVal::text("600010")]
+            )
+            .await
+            .unwrap(),
+            0
+        );
+        assert!(db::get_meta(&st_drop.db, "mkraw:done:600010")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            crate::store::kline_price_mode(&st_drop.db).await.unwrap(),
+            "raw"
+        );
+        assert_eq!(
+            db::count(&st_drop.db, "SELECT COUNT(*) FROM daily_kline", &[])
+                .await
+                .unwrap(),
+            20
+        );
+
+        // 4) 国家队日K + 历史成本迁移路径
+        crate::store::clear_price_mode_cache();
+        let st_nt = new_state("nt").await;
+        let old_nt: Vec<crate::db::RowMap> = vec![
+            crate::db::RowMap::from_iter([
+                ("ts_code".to_string(), json!("600000.SH")),
+                ("trade_date".to_string(), json!("20240102")),
+                ("open".to_string(), json!(88.0)),
+                ("close".to_string(), json!(88.0)),
+                ("high".to_string(), json!(88.0)),
+                ("low".to_string(), json!(88.0)),
+                ("volume".to_string(), json!(1.0)),
+                ("amount".to_string(), json!(1.0)),
+            ]),
+            crate::db::RowMap::from_iter([
+                ("ts_code".to_string(), json!("600000.SH")),
+                ("trade_date".to_string(), json!("20240103")),
+                ("open".to_string(), json!(89.0)),
+                ("close".to_string(), json!(89.0)),
+                ("high".to_string(), json!(89.0)),
+                ("low".to_string(), json!(89.0)),
+                ("volume".to_string(), json!(1.0)),
+                ("amount".to_string(), json!(1.0)),
+            ]),
+        ];
+        db::upsert_many(
+            &st_nt.db,
+            "nt_market_data",
+            &old_nt,
+            &["ts_code", "trade_date"],
+        )
+        .await
+        .unwrap();
+        db::set_meta(&st_nt.db, "nt_kline_price_mode", "legacy_qfq")
+            .await
+            .unwrap();
+        mock_cfg.fail_codes.lock().unwrap().clear();
+        let r = migrate_nt_round(&st_nt, Some(1)).await;
+        assert_eq!(r["status"], "migrated");
+        assert_eq!(r["ok"], 1);
+        assert_eq!(r["failed"], 0);
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_nt.db,
+                "SELECT close FROM nt_market_data WHERE ts_code = ? AND trade_date = ?",
+                &[DbVal::text("600000.SH"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(10.5)
+        );
+        assert_eq!(
+            db::fetch_scalar_f64(
+                &st_nt.db,
+                "SELECT amount FROM nt_market_data WHERE ts_code = ? AND trade_date = ?",
+                &[DbVal::text("600000.SH"), DbVal::text("20240102")]
+            )
+            .await
+            .unwrap(),
+            Some(1000000.0)
+        );
+        assert_eq!(
+            db::fetch_scalar_str(
+                &st_nt.db,
+                "SELECT value FROM meta WHERE key = ?",
+                &[DbVal::text("nt_kline_price_mode")]
+            )
+            .await
+            .unwrap()
+            .as_deref(),
+            Some("raw")
+        );
+        let factor_n = db::count(
+            &st_nt.db,
+            "SELECT COUNT(*) FROM adj_factor WHERE code = ?",
+            &[DbVal::text("600000")],
+        )
+        .await
+        .unwrap();
+        assert!(factor_n >= 1);
+
+        // 历史成本：basis_date 为空 => needs_basis_upgrade；离线考古后写入复权基准日
+        let shareholder = crate::db::RowMap::from_iter([
+            ("id".to_string(), json!(1)),
+            ("ts_code".to_string(), json!("600000.SH")),
+            ("ann_date".to_string(), json!("20240105")),
+            ("end_date".to_string(), json!("20240103")),
+            ("report_type".to_string(), json!("TOP10")),
+            ("holder_name".to_string(), json!("测试机构")),
+            ("hold_amount".to_string(), json!(10.0)),
+            ("hold_ratio".to_string(), json!(0.1)),
+            ("chg_amount".to_string(), json!(0.0)),
+            ("rank".to_string(), json!(1)),
+        ]);
+        db::upsert_row(
+            &st_nt.db,
+            "nt_shareholders",
+            &shareholder,
+            &["ts_code", "holder_name", "end_date", "report_type"],
+        )
+        .await
+        .unwrap();
+        let old_cost = crate::db::RowMap::from_iter([
+            ("ts_code".to_string(), json!("600000.SH")),
+            ("holder_name".to_string(), json!("测试机构")),
+            ("hist_cost".to_string(), json!(1.0)),
+            ("total_invest".to_string(), json!(0.0)),
+            ("total_shares".to_string(), json!(0.0)),
+            ("first_buy_date".to_string(), json!("20240103")),
+            ("calc_date".to_string(), json!("2024-01-03 00:00:00")),
+            ("basis_date".to_string(), Value::Null),
+        ]);
+        db::upsert_row(
+            &st_nt.db,
+            "nt_history_cost",
+            &old_cost,
+            &["ts_code", "holder_name"],
+        )
+        .await
+        .unwrap();
+        assert!(super::super::super::nationaltm::history_trace::needs_basis_upgrade(&st_nt).await);
+        let hr = super::super::super::nationaltm::history_trace::run_history_trace(
+            &st_nt,
+            "incremental",
+        )
+        .await
+        .unwrap();
+        assert_eq!(hr["processed"], 1);
+        assert!(!super::super::super::nationaltm::history_trace::needs_basis_upgrade(&st_nt).await);
+        assert_eq!(
+            db::fetch_scalar_str(
+                &st_nt.db,
+                "SELECT basis_date FROM nt_history_cost WHERE ts_code = ? AND holder_name = ?",
+                &[DbVal::text("600000.SH"), DbVal::text("测试机构")]
+            )
+            .await
+            .unwrap()
+            .as_deref(),
+            Some("20240103")
+        );
+        let new_cost = db::fetch_scalar_f64(
+            &st_nt.db,
+            "SELECT hist_cost FROM nt_history_cost WHERE ts_code = ? AND holder_name = ?",
+            &[DbVal::text("600000.SH"), DbVal::text("测试机构")],
+        )
+        .await
+        .unwrap()
+        .unwrap_or(0.0);
+        assert!(
+            new_cost > 0.0,
+            "new hist_cost should be positive, got {new_cost}"
+        );
+
+        // 状态机辅助函数：status 结构字段齐全
+        let s = status();
+        for k in [
+            "running", "stage", "done", "total", "failed", "dropped", "message",
+        ] {
+            assert!(s.get(k).is_some(), "missing status key {k}");
+        }
+        server.abort();
+    }
+}

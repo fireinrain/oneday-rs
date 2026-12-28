@@ -38,6 +38,12 @@ pub const SSF_KEYWORDS: [&str; 11] = [
 
 const EM_DATACENTER: &str = "https://datacenter.eastmoney.com/securities/api/data/get";
 const KLINE_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/kline/get";
+fn kline_url() -> String {
+    std::env::var("EASTMONEY_KLINE_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| KLINE_URL.to_string())
+}
 const CLIST_URL: &str = "https://82.push2.eastmoney.com/api/qt/clist/get";
 const CLIST_FIELDS: &str = "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f12,f13,f14,f15,f16,f17,f18,f20,f21,f23,f24,f25,f22,f11,f62,f128,f136,f115,f152";
 
@@ -416,7 +422,7 @@ pub async fn fetch_daily_kline_full(
     ];
     let resp = state
         .http
-        .get(KLINE_URL)
+        .get(kline_url())
         .header("Referer", "https://quote.eastmoney.com/")
         .query(&params)
         .timeout(Duration::from_secs(state.config.fetch_timeout.max(1)))
