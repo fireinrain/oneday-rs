@@ -98,6 +98,7 @@ WEB_ENABLED=false cargo run --release
 | `WENCAI_COOKIE` / `WENCAI_PROXY_URL` / `WENCAI_TIMEOUT_SEC` / `WENCAI_MIN_INTERVAL_MS` / `WENCAI_MAX_RETRIES` | 问财上游配置（`wencai-rs 0.1.2`，覆盖 `[wencai]`，Cookie 属敏感凭证请勿提交） | 空 / 空 / 25 / 500 / 1 |
 | `WENCAI_BASE_URL` | 问财网关/本地 mock 地址（默认 `https://www.iwencai.com`；HTTP 仅测试/内网） | `https://www.iwencai.com` |
 | `TDX_ENABLED` / `TDX_TIMEOUT_SEC` / `TDX_AUTO_RECONNECT` / `TDX_RETRY_DELAY_MS` | 通达信日 K 备用源（`rustdx-complete` TCP）开关/单次连接超时(秒)/断线重连次数/重连间隔(ms)，覆盖 `[tdx]` | `true` / `5` / `2` / `0` |
+| `SCHEDULER_ENABLED` | 是否启动后台调度循环与启动代理池预热（`false` 用于测试/基准/只读巡检，需自行关闭时再开启） | `true` |
 | `RUST_LOG` | 日志级别过滤（控制台与文件共用；默认 `info,tower_http=warn,sqlx=warn`） | `info,tower_http=warn,sqlx=warn` |
 | `LOG_CONSOLE` / `LOG_FILE` | 是否输出到 stdout / 文件（覆盖 `[logging].console/file`） | `true` / `true` |
 | `LOG_DIR` | 日志目录（相对数据目录解析；默认 `<data_dir>/logs`，容器内持久化到 `/app/data/logs`） | `<data_dir>/logs` |

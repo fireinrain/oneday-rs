@@ -86,16 +86,27 @@ async fn main() {
     }
     oneday_rs::modules::data_admin::price_migrate::ensure_and_start(&state).await;
 
-    // 调度器（后续模块化注册）
-    oneday_rs::scheduler::start_all(state.clone());
+    // 后台调度与代理池预热；SCHEDULER_ENABLED=false 可关闭（测试/基准/只读巡检）
+    let scheduler_enabled = std::env::var("SCHEDULER_ENABLED")
+        .map(|v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        })
+        .unwrap_or(true);
+    if scheduler_enabled {
+        // 调度器（后续模块化注册）
+        oneday_rs::scheduler::start_all(state.clone());
 
-    // 代理池：Redis 有数据直接用，否则在线刷新（不阻塞启动）
-    {
+        // 代理池：Redis 有数据直接用，否则在线刷新（不阻塞启动）
         let st = state.clone();
         tokio::spawn(async move {
             let n = oneday_rs::proxy_pool::try_load(&st.http, &st.cache).await;
             tracing::info!("proxy_pool: 启动加载完成，可用节点 {n} 个");
         });
+    } else {
+        tracing::info!("SCHEDULER_ENABLED=false：已跳过后台调度器与代理池预热");
     }
 
     let bind = state.config.bind.clone();
