@@ -252,12 +252,17 @@ pub(crate) async fn get_track_pool(state: &AppState, f: &TrackFilter) -> AppResu
 }
 
 async fn get_track_by_id(state: &AppState, tid: i64) -> AppResult<Option<RowMap>> {
-    db::fetch_one(
+    let row = db::fetch_one(
         &state.db,
         "SELECT * FROM track_pool WHERE id = ?",
         &[DbVal::Int(tid)],
     )
-    .await
+    .await?;
+    Ok(row.filter(|r| {
+        !r.get("code")
+            .map(crate::codes::is_bj_value)
+            .unwrap_or(false)
+    }))
 }
 
 async fn get_track_daily(state: &AppState, tid: i64) -> AppResult<Vec<RowMap>> {
@@ -270,7 +275,10 @@ async fn get_track_daily(state: &AppState, tid: i64) -> AppResult<Vec<RowMap>> {
 }
 
 async fn track_summary(state: &AppState, days: i64) -> AppResult<Value> {
-    let w = "days_since_zt <= ?";
+    let w = format!(
+        "days_since_zt <= ? AND {}",
+        crate::codes::non_bj_sql_condition("code")
+    );
     let binds = [DbVal::Int(days)];
     let count_where = |extra: &str| format!("SELECT COUNT(*) FROM track_pool WHERE {w}{extra}");
     let total = db::count(&state.db, &count_where(""), &binds).await?;

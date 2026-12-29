@@ -622,6 +622,7 @@ async fn list_groups_impl(state: &AppState) -> AppResult<Vec<Value>> {
         &[],
     )
     .await?;
+    let items = crate::codes::drop_bj_rows(items, &["code"]);
     let mut by_gid: std::collections::HashMap<i64, Vec<Value>> = std::collections::HashMap::new();
     for it in items {
         let gid = it.get("group_id").and_then(Value::as_i64).unwrap_or(0);

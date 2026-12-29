@@ -19,23 +19,25 @@ const COLS: [&str; 10] = [
 ];
 
 pub async fn save_snapshot(state: &AppState, rows: &[RowMap]) -> AppResult<usize> {
-    let clean: Vec<RowMap> = rows
-        .iter()
-        .filter(|r| {
-            let has = |k: &str| {
-                r.get(k)
-                    .and_then(Value::as_str)
-                    .map(|x| !x.is_empty())
-                    .unwrap_or(false)
-            };
-            has("snap_ts") && has("source") && has("code")
-        })
-        .map(|r| {
-            COLS.iter()
-                .map(|k| ((*k).to_string(), r.get(*k).cloned().unwrap_or(Value::Null)))
-                .collect()
-        })
-        .collect();
+    let clean: Vec<RowMap> = crate::codes::drop_bj_rows(
+        rows.iter()
+            .filter(|r| {
+                let has = |k: &str| {
+                    r.get(k)
+                        .and_then(Value::as_str)
+                        .map(|x| !x.is_empty())
+                        .unwrap_or(false)
+                };
+                has("snap_ts") && has("source") && has("code")
+            })
+            .map(|r| {
+                COLS.iter()
+                    .map(|k| ((*k).to_string(), r.get(*k).cloned().unwrap_or(Value::Null)))
+                    .collect()
+            })
+            .collect(),
+        &["code"],
+    );
     if clean.is_empty() {
         return Ok(0);
     }
@@ -59,12 +61,13 @@ pub async fn snapshot_exists(state: &AppState, ts: &str, source: &str) -> AppRes
 }
 
 pub async fn get_snapshot(state: &AppState, ts: &str) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    let rows = db::fetch_all(
         &state.db,
         "SELECT * FROM hot_rank_snapshot WHERE snap_ts = ? ORDER BY source, rank",
         &[DbVal::text(ts)],
     )
-    .await
+    .await?;
+    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
 }
 
 /// 全部已有快照小时，倒序（最新在前）。
@@ -118,12 +121,16 @@ pub async fn trend(
     start: &str,
     end: &str,
 ) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    if crate::codes::is_bj_code(code) {
+        return Ok(Vec::new());
+    }
+    let rows = db::fetch_all(
         &state.db,
         "SELECT * FROM hot_rank_snapshot WHERE code = ? AND source = ? AND snap_ts BETWEEN ? AND ? ORDER BY snap_ts",
         &[DbVal::text(code), DbVal::text(source), DbVal::text(start), DbVal::text(end)],
     )
-    .await
+    .await?;
+    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
 }
 
 /// 小时区间的全部快照（可选按平台过滤），按 snap_ts, source, rank 排序。
@@ -133,14 +140,14 @@ pub async fn range(
     end: &str,
     source: Option<&str>,
 ) -> AppResult<Vec<RowMap>> {
-    match source {
+    let rows = match source {
         Some(src) => {
             db::fetch_all(
                 &state.db,
                 "SELECT * FROM hot_rank_snapshot WHERE snap_ts BETWEEN ? AND ? AND source = ? ORDER BY snap_ts, source, rank",
                 &[DbVal::text(start), DbVal::text(end), DbVal::text(src)],
             )
-            .await
+            .await?
         }
         None => {
             db::fetch_all(
@@ -148,9 +155,10 @@ pub async fn range(
                 "SELECT * FROM hot_rank_snapshot WHERE snap_ts BETWEEN ? AND ? ORDER BY snap_ts, source, rank",
                 &[DbVal::text(start), DbVal::text(end)],
             )
-            .await
+            .await?
         }
-    }
+    };
+    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
 }
 
 /// 比指定小时更早的最近一个已有快照小时。
@@ -161,4 +169,70 @@ pub async fn prev_ts(state: &AppState, ts: &str) -> AppResult<Option<String>> {
         &[DbVal::text(ts)],
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    async fn temp_state(tag: &str) -> (std::path::PathBuf, AppState) {
+        let dir = std::env::temp_dir().join(format!(
+            "oneday-hot-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let url = format!("sqlite://{}?mode=rwc", dir.join("stock.db").display());
+        let cfg = crate::config::Config::for_test(&dir, url);
+        let state = AppState::new(cfg).await.expect("test state");
+        (dir, state)
+    }
+
+    fn snap_row(code: &str) -> RowMap {
+        RowMap::from_iter([
+            ("snap_ts".to_string(), json!("202612291000")),
+            ("source".to_string(), json!("ths")),
+            ("code".to_string(), json!(code)),
+            ("rank".to_string(), json!(1)),
+            ("name".to_string(), json!("x")),
+            ("rate".to_string(), json!("1")),
+            ("rank_chg".to_string(), json!(0)),
+            ("hot_rank_chg".to_string(), json!(0)),
+        ])
+    }
+
+    #[tokio::test]
+    async fn hot_rank_filters_bj_on_write_and_read() {
+        let (dir, st) = temp_state("bj").await;
+        let saved = save_snapshot(&st, &[snap_row("920001"), snap_row("600000")])
+            .await
+            .unwrap();
+        assert_eq!(saved, 1);
+        // 旧库脏行直接写入，读取也必须过滤
+        db::upsert_many(
+            &st.db,
+            "hot_rank_snapshot",
+            &[snap_row("830799")],
+            &["snap_ts", "source", "code"],
+        )
+        .await
+        .unwrap();
+        let rows = get_snapshot(&st, "202612291000").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["code"], "600000");
+        let rows = range(&st, "202612290000", "202612292359", Some("ths"))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(trend(&st, "830799", "ths", "202612290000", "202612292359")
+            .await
+            .unwrap()
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

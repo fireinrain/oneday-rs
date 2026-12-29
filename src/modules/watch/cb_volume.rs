@@ -194,12 +194,13 @@ pub async fn build_pool(state: &AppState) -> AppResult<Value> {
 
 // ---------------------------------------------------------------- store
 pub async fn rows(state: &AppState, start: &str, end: &str) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    let rows = db::fetch_all(
         &state.db,
         "SELECT * FROM cb_volume_pool WHERE date BETWEEN ? AND ? ORDER BY date, code",
         &[DbVal::text(start), DbVal::text(end)],
     )
-    .await
+    .await?;
+    Ok(crate::codes::drop_bj_rows(rows, &["code", "stock_code"]))
 }
 
 pub async fn exists(state: &AppState) -> AppResult<bool> {
@@ -221,10 +222,11 @@ pub async fn dates(state: &AppState, n: i64) -> AppResult<Vec<String>> {
 
 /// 可转债放量日留痕：按 (date, code) 幂等 upsert。
 pub async fn save_pool(state: &AppState, rows: &[RowMap]) -> AppResult<usize> {
+    let rows = crate::codes::drop_bj_rows(rows.to_vec(), &["code", "stock_code"]);
     if rows.is_empty() {
         return Ok(0);
     }
-    db::upsert_many(&state.db, "cb_volume_pool", rows, &["date", "code"]).await
+    db::upsert_many(&state.db, "cb_volume_pool", &rows, &["date", "code"]).await
 }
 
 /// 只保留最近 keep_days 个自然日的放量快照。

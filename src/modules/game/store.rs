@@ -67,25 +67,37 @@ pub async fn update_session(state: &AppState, sid: i64, fields: &[(&str, DbVal)]
 }
 
 pub async fn get_session(state: &AppState, sid: i64) -> AppResult<Option<RowMap>> {
-    db::fetch_one(
+    let row = db::fetch_one(
         &state.db,
         "SELECT * FROM game_session WHERE id = ?",
         &[DbVal::Int(sid)],
     )
-    .await
+    .await?;
+    Ok(row.filter(|r| {
+        !r.get("code")
+            .map(crate::codes::is_bj_value)
+            .unwrap_or(false)
+    }))
 }
 
 pub async fn list_sessions(state: &AppState, limit: i64, offset: i64) -> AppResult<Vec<RowMap>> {
-    db::fetch_all(
+    let rows = db::fetch_all(
         &state.db,
         "SELECT * FROM game_session ORDER BY id DESC LIMIT ? OFFSET ?",
         &[DbVal::Int(limit), DbVal::Int(offset)],
     )
-    .await
+    .await?;
+    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
 }
 
 pub async fn count_sessions(state: &AppState) -> AppResult<i64> {
-    db::count(&state.db, "SELECT COUNT(*) FROM game_session", &[]).await
+    let cond = crate::codes::non_bj_sql_condition("code");
+    db::count(
+        &state.db,
+        &format!("SELECT COUNT(*) FROM game_session WHERE {cond}"),
+        &[],
+    )
+    .await
 }
 
 pub async fn delete_session(state: &AppState, sid: i64) -> AppResult<u64> {

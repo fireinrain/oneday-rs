@@ -119,9 +119,10 @@ pub(crate) async fn kline_counts(state: &AppState) -> AppResult<(i64, i64)> {
         &[],
     )
     .await?;
+    let cond = crate::codes::non_bj_sql_condition("code");
     let codes = crate::db::count(
         &state.db,
-        "SELECT COUNT(DISTINCT code) FROM daily_kline",
+        &format!("SELECT COUNT(DISTINCT code) FROM daily_kline WHERE {cond}"),
         &[],
     )
     .await?;
@@ -985,9 +986,10 @@ async fn fetch_job_cancel(
 }
 
 async fn max_kline_dates(state: &AppState) -> HashMap<String, String> {
+    let cond = crate::codes::non_bj_sql_condition("code");
     crate::db::fetch_all(
         &state.db,
-        "SELECT code, MAX(date) AS max_date FROM daily_kline GROUP BY code",
+        &format!("SELECT code, MAX(date) AS max_date FROM daily_kline WHERE {cond} GROUP BY code"),
         &[],
     )
     .await

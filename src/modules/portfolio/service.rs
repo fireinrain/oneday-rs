@@ -120,7 +120,11 @@ fn decode_unicode_escapes(s: &str) -> String {
 
 /// 腾讯实时行情里的名称（基金等不在股票池的标的）。
 async fn quote_name(state: &AppState, code: &str) -> String {
-    let url = format!("https://qt.gtimg.cn/q={}", symbol(code));
+    let sym = symbol(code);
+    if sym.is_empty() {
+        return String::new();
+    }
+    let url = format!("https://qt.gtimg.cn/q={sym}");
     let Ok(resp) = state
         .http
         .get(&url)
@@ -141,6 +145,9 @@ async fn quote_name(state: &AppState, code: &str) -> String {
 }
 
 pub async fn lookup_name(state: &AppState, code: &str) -> String {
+    if crate::codes::is_bj_code(code) {
+        return String::new();
+    }
     if let Ok(Some(r)) = crate::db::fetch_one(
         &state.db,
         "SELECT name FROM stock_list WHERE code = ?",

@@ -11,9 +11,12 @@ fn iso_now() -> String {
 
 /// 股票池模糊搜索：代码前缀 / 名称包含。
 pub async fn search_stock_list(state: &AppState, q: &str, limit: i64) -> AppResult<Vec<RowMap>> {
+    let cond = crate::codes::non_bj_sql_condition("code");
     let rows = db::fetch_all(
         &state.db,
-        "SELECT code, name FROM stock_list WHERE code LIKE ? OR name LIKE ? ORDER BY code LIMIT ?",
+        &format!(
+            "SELECT code, name FROM stock_list WHERE (code LIKE ? OR name LIKE ?) AND {cond} ORDER BY code LIMIT ?"
+        ),
         &[
             DbVal::Text(format!("{q}%")),
             DbVal::Text(format!("%{q}%")),

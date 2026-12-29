@@ -1053,6 +1053,7 @@ async fn industry_of(state: &AppState, codes: &[String]) -> HashMap<String, Stri
 async fn save_stock_industry(state: &AppState, mapping: &HashMap<String, String>) -> AppResult<()> {
     let rows: Vec<RowMap> = mapping
         .iter()
+        .filter(|(c, _)| !c.is_empty() && !crate::codes::is_bj_code(c))
         .map(|(c, ind)| {
             Map::from_iter([
                 ("code".to_string(), Value::from(c.clone())),

@@ -53,6 +53,9 @@ pub async fn fetch_intraday_trend(
     http: &reqwest::Client,
     code: &str,
 ) -> crate::error::AppResult<Value> {
+    if crate::codes::is_bj_code(code) {
+        return Err(AppError::bad_request(crate::codes::BJ_REJECT));
+    }
     if let Some(v) = tx_intraday(http, code).await {
         return Ok(v);
     }

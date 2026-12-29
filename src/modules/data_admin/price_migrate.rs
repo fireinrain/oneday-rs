@@ -485,13 +485,16 @@ pub async fn migrate_daily(state: &AppState, opts: &DailyMigrateOptions) -> Valu
     let mut universe: Vec<String> = codes_rows
         .into_iter()
         .filter_map(|r| r.get("code").and_then(|v| v.as_str()).map(str::to_string))
+        .filter(|c| !crate::codes::is_bj_code(c))
         .collect();
     if let Some(list) = &opts.codes {
-        let wanted: std::collections::HashSet<String> = list
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let wanted: std::collections::HashSet<String> = crate::codes::drop_bj_codes(
+            list.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        )
+        .into_iter()
+        .collect();
         universe.retain(|c| wanted.contains(c));
     }
     if mode == "raw" {

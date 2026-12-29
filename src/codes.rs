@@ -94,6 +94,16 @@ pub fn retain_non_bj_rows(rows: &mut Vec<Map<String, Value>>, keys: &[&str]) {
     rows.retain(|r| !row_is_bj(r, keys));
 }
 
+/// SQL 侧直接判定“非北交所代码”的条件（用于聚合/计数/分页查询，避免旧库脏行参与）。
+/// `col` 为内部固定列名，不得传入用户输入。
+pub fn non_bj_sql_condition(col: &str) -> String {
+    let expr = format!("UPPER(TRIM(COALESCE({col}, '')))");
+    format!(
+        "({expr} NOT LIKE '4%' AND {expr} NOT LIKE '8%' AND {expr} NOT LIKE '92%' \
+         AND {expr} NOT LIKE '%.BJ' AND {expr} NOT LIKE 'BJ%')"
+    )
+}
+
 /// 过滤掉北交所代码，返回去重后的非北交所代码列表（保留原顺序）。
 pub fn drop_bj_codes<I, S>(codes: I) -> Vec<String>
 where
@@ -145,6 +155,16 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].get("code").unwrap(), "600000");
         assert_eq!(drop_bj_rows(rows, &[]).len(), 2);
+    }
+
+    #[test]
+    fn sql_condition_excludes_bj_forms() {
+        let c = non_bj_sql_condition("code");
+        assert!(c.contains("NOT LIKE '4%'"));
+        assert!(c.contains("NOT LIKE '8%'"));
+        assert!(c.contains("NOT LIKE '92%'"));
+        assert!(c.contains("NOT LIKE '%.BJ'"));
+        assert!(c.contains("NOT LIKE 'BJ%'"));
     }
 
     #[test]

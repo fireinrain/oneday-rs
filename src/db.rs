@@ -2102,11 +2102,14 @@ pub async fn init_db(cfg: &Config) -> Result<AnyPool, AppError> {
 /// 与 Python db.kline_stats 类似的物化缓存由调用方按需处理；
 /// 这里提供按年汇总重算（与原 store.refresh_kline_year_stat 等价）。
 pub async fn refresh_kline_year_stat(pool: &AnyPool) -> AppResult<(usize, usize)> {
+    let cond = crate::codes::non_bj_sql_condition("code");
     let rows = fetch_all(
         pool,
-        "SELECT substr(date, 1, 4) AS yr, COUNT(DISTINCT date) AS dates, \
-         COUNT(DISTINCT code) AS codes, COUNT(*) AS rows \
-         FROM daily_kline GROUP BY substr(date, 1, 4)",
+        &format!(
+            "SELECT substr(date, 1, 4) AS yr, COUNT(DISTINCT date) AS dates, \
+             COUNT(DISTINCT code) AS codes, COUNT(*) AS rows \
+             FROM daily_kline WHERE {cond} GROUP BY substr(date, 1, 4)"
+        ),
         &[],
     )
     .await?;
@@ -2158,7 +2161,10 @@ pub async fn refresh_kline_year_stat(pool: &AnyPool) -> AppResult<(usize, usize)
         .await?;
     let code_rows = fetch_all(
         pool,
-        "SELECT substr(date, 1, 4) AS yr, code, COUNT(*) AS cnt FROM daily_kline GROUP BY substr(date,1,4), code",
+        &format!(
+            "SELECT substr(date, 1, 4) AS yr, code, COUNT(*) AS cnt FROM daily_kline \
+             WHERE {cond} GROUP BY substr(date,1,4), code"
+        ),
         &[],
     )
     .await?;

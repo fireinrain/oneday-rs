@@ -269,6 +269,9 @@ async fn compute_year_status(state: &AppState, years: &[i32]) -> AppResult<Value
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        if code.is_empty() || crate::codes::is_bj_code(&code) {
+            continue;
+        }
         let cnt = r.get("cnt").and_then(Value::as_i64).unwrap_or(0);
         per.entry(y).or_default().insert(code, cnt);
     }
