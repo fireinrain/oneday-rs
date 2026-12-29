@@ -238,7 +238,7 @@ cargo clippy --all-targets
 
 ## 通达信 rustdx-complete 日 K 备用源
 
-日 K 补抓最终兜底链：**腾讯 fqkline 主源 → 同花顺 Fuyao（配置 API Key 时）→ 通达信 `rustdx-complete` TCP 备用源**。
+日 K 补抓最终兜底链：**腾讯 `newfqkline` 主源（解析成交额/换手率并按量纲统一成交量为股，兼容旧 `fqkline` 响应）→ 同花顺 Fuyao（配置 API Key 时）→ 通达信 `rustdx-complete` TCP 备用源**。
 
 - 依赖 [`rustdx-complete 1.17.0`](https://crates.io/crates/rustdx-complete)（MIT，通达信行情协议，无需 API Key）。
 - 配置 `[tdx]`：`enabled`（默认 true）、`timeout_sec`（默认 5）、`auto_reconnect`（默认 2）、`retry_delay_ms`（默认 0）；环境变量 `TDX_ENABLED` / `TDX_TIMEOUT_SEC` / `TDX_AUTO_RECONNECT` / `TDX_RETRY_DELAY_MS` 覆盖。

@@ -7,7 +7,7 @@
 ## 实现
 - `store.rs`：portfolio / portfolio_position / portfolio_trade / portfolio_nav 的 SQL（含事务删除、白名单列更新、upsert）。
 - `service.rs`：`clean_name`(30 字)、`kind_of`(场内基金)、`symbol`、腾讯名称补全与 smartbox 搜索、
-  K 线读取（缺失时用 `store::ensure_kline_tx` 补腾讯 fqkline）、成交价/股数解析、
+  K 线读取（缺失时用 `store::ensure_kline_tx` 补腾讯 newfqkline）、成交价/股数解析、
   佣金万2.5 + 印花税 0.05%（仅股票卖出）、持仓估值、`metrics`（净值/总盈亏/收益率/最大回撤/已实现/未实现/胜率）、
   `snapshot`（含持仓权重与净值曲线）。
 - `routes.rs`：8 条路由；分页 `pages = max(1, ceil(total/page_size))`，page/page_size 边界 `clamp` 与源一致。

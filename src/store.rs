@@ -556,7 +556,9 @@ pub async fn kline_recent_ma(pool: &AnyPool, code: &str, periods: &[usize]) -> A
     let mut out = RowMap::new();
     for &p in periods {
         let v = if closes.len() >= p && p > 0 {
-            let s: f64 = closes[closes.len() - p..].iter().sum();
+            let s: f64 = crate::modules::strategy::factors::py_sum_f64(
+                closes[closes.len() - p..].iter().copied(),
+            );
             Some(crate::modules::common::py_round(s / p as f64, 3))
         } else {
             None
@@ -612,7 +614,9 @@ pub async fn kline_recent_ma_pct(
     for &p in periods {
         let v = if p > 0 && closes.len() >= p {
             Some(crate::modules::common::py_round(
-                closes[closes.len() - p..].iter().sum::<f64>() / p as f64,
+                crate::modules::strategy::factors::py_sum_f64(
+                    closes[closes.len() - p..].iter().copied(),
+                ) / p as f64,
                 3,
             ))
         } else {
@@ -644,7 +648,7 @@ pub async fn kline_recent_ma_pct(
     Ok((ma, pct))
 }
 
-/// 本地无日 K 时的最小补抓（腾讯 fqkline 兜底源，对齐 `fetcher._tx_fqkline` + `ensure_kline`）。
+/// 本地无日 K 时的最小补抓（腾讯 `newfqkline` 主源，兼容旧 `fqkline` 响应；对齐 `fetcher` + `ensure_kline`）。
 ///
 /// 原实现主源为 akshare 腾讯历史行情，Rust 侧不可用，直接从同一域名的 fqkline 路径取数
 /// （数据源差异见 NEEDS_CONFIRMATION Q-002）。写入 `daily_kline`，按 (code,date) 幂等。
@@ -661,10 +665,19 @@ pub async fn fetch_kline_tx_rows(
     let tx_url = std::env::var("TENCENT_KLINE_URL")
         .ok()
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get".to_string());
+        .unwrap_or_else(|| {
+            "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get".to_string()
+        });
     fetch_kline_tx_rows_url(http, &tx_url, &key, code, start, end).await
 }
 
+/// 腾讯日线（对齐 Python `_tx_kline` → akshare `stock_zh_a_hist_tx` + `_normalize_volume`）。
+///
+/// 新接口 `newfqkline` 每行字段：`[date, open, close, high, low, volume, {}, turnover, amount]`，
+/// 其中 `turnover` 为百分比、`amount` 单位为万元、`volume` 单位可能是手或股。
+/// 与 Python 一致：`turnover /= 100`、`amount *= 10000`，并按最新行
+/// `amount / (volume * close)` 判定成交量量纲（约 100 为手 → ×100 转股，约 1 已为股）。
+/// 响应会返回最近 640 根（可能早于请求 start），因此按 `[start, end]` 过滤。
 async fn fetch_kline_tx_rows_url(
     http: &reqwest::Client,
     tx_url: &str,
@@ -674,7 +687,7 @@ async fn fetch_kline_tx_rows_url(
     end: chrono::NaiveDate,
 ) -> AppResult<Vec<RowMap>> {
     let param = format!(
-        "{key},day,{}, {},640,",
+        "{key},day,{},{},640,",
         start.format("%Y-%m-%d"),
         end.format("%Y-%m-%d")
     );
@@ -688,10 +701,30 @@ async fn fetch_kline_tx_rows_url(
         .await?;
     let node = v.get("data").and_then(|d| d.get(key));
     let arr = node
-        .and_then(|n| n.get("day"))
+        .and_then(|n| {
+            n.get("day")
+                .or_else(|| n.get("qfqday"))
+                .or_else(|| n.get("hfqday"))
+        })
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let start_s = start.format("%Y%m%d").to_string();
+    let end_s = end.format("%Y%m%d").to_string();
+    let num_at = |a: &[Value], i: usize| -> Option<f64> {
+        match a.get(i)? {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    t.parse::<f64>().ok()
+                }
+            }
+            _ => None,
+        }
+    };
     let mut rows: Vec<RowMap> = Vec::new();
     for item in arr {
         let Some(a) = item.as_array() else { continue };
@@ -699,23 +732,74 @@ async fn fetch_kline_tx_rows_url(
             continue;
         }
         let date = a[0].as_str().unwrap_or("").replace('-', "");
-        if date.len() != 8 {
+        if date.len() != 8 || date < start_s || date > end_s {
             continue;
         }
-        let num = |i: usize| {
-            a.get(i)
-                .and_then(|v| v.as_str())
-                .and_then(|s| s.parse::<f64>().ok())
+        let (Some(open), Some(close), Some(high), Some(low), Some(volume)) = (
+            num_at(a, 1),
+            num_at(a, 2),
+            num_at(a, 3),
+            num_at(a, 4),
+            num_at(a, 5),
+        ) else {
+            continue;
         };
-        rows.push(RowMap::from_iter([
+        let mut row = RowMap::from_iter([
             ("code".to_string(), Value::from(code)),
             ("date".to_string(), Value::from(date)),
-            ("open".to_string(), num(1).into()),
-            ("close".to_string(), num(2).into()),
-            ("high".to_string(), num(3).into()),
-            ("low".to_string(), num(4).into()),
-            ("volume".to_string(), num(5).into()),
-        ]));
+            ("open".to_string(), Value::from(open)),
+            ("close".to_string(), Value::from(close)),
+            ("high".to_string(), Value::from(high)),
+            ("low".to_string(), Value::from(low)),
+            ("volume".to_string(), Value::from(volume)),
+        ]);
+        // 新接口字段 7=换手率(%)、8=成交额(万元)；旧 fqkline 只有 6 列，保持缺省不写。
+        if a.len() > 7 {
+            if let Some(t) = num_at(a, 7) {
+                row.insert("turnover".to_string(), Value::from(t / 100.0));
+            }
+        }
+        if a.len() > 8 {
+            if let Some(amt) = num_at(a, 8) {
+                row.insert("amount".to_string(), Value::from(amt * 10000.0));
+            }
+        }
+        rows.push(row);
+    }
+    rows.sort_by(|x, y| {
+        let dx = x.get("date").and_then(Value::as_str).unwrap_or("");
+        let dy = y.get("date").and_then(Value::as_str).unwrap_or("");
+        dx.cmp(dy)
+    });
+    rows.dedup_by(|a, b| {
+        a.get("date").and_then(Value::as_str) == b.get("date").and_then(Value::as_str)
+    });
+    // 对齐 Python `_normalize_volume`：最新一行 amount/(volume*close) 约 100 → 手，×100 转股；
+    // 无 amount（旧 fqkline）按约定视为手。
+    let mult = match rows.last() {
+        Some(row) => {
+            let amt = row.get("amount").and_then(Value::as_f64);
+            let vol = row.get("volume").and_then(Value::as_f64).unwrap_or(0.0);
+            let price = row.get("close").and_then(Value::as_f64).unwrap_or(0.0) * vol;
+            match amt {
+                Some(a) if a != 0.0 && price != 0.0 => {
+                    if a / price >= 50.0 {
+                        100.0
+                    } else {
+                        1.0
+                    }
+                }
+                _ => 100.0,
+            }
+        }
+        None => 100.0,
+    };
+    if mult != 1.0 {
+        for row in rows.iter_mut() {
+            if let Some(v) = row.get("volume").and_then(Value::as_f64) {
+                row.insert("volume".to_string(), Value::from(v * mult));
+            }
+        }
     }
     Ok(rows)
 }
@@ -821,7 +905,7 @@ async fn fetch_kline_chain(
     Ok((rows, source))
 }
 
-/// 按源链抓取日 K（不落库）：腾讯 fqkline → 同花顺 Fuyao → 通达信 rustdx-complete。
+/// 按源链抓取日 K（不落库）：腾讯 newfqkline → 同花顺 Fuyao → 通达信 rustdx-complete。
 /// 供自动价格迁移等只需要行数据的路径复用；语义与 `ensure_kline_tx` 一致。
 pub async fn fetch_kline_fallback_rows(
     http: &reqwest::Client,
@@ -1479,6 +1563,56 @@ mod tx_fixture_tests {
         );
         assert_eq!(rows[0].get("close").and_then(Value::as_f64), Some(10.5));
         assert_eq!(rows[1].get("high").and_then(Value::as_f64), Some(10.9));
+        // 旧 fqkline 无 amount，按约定 volume 为手 → ×100 转股
+        assert_eq!(
+            rows[0].get("volume").and_then(Value::as_f64),
+            Some(1_234_500.0)
+        );
+        assert_eq!(
+            rows[1].get("volume").and_then(Value::as_f64),
+            Some(2_345_600.0)
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fetch_kline_tx_rows_newfqkline_maps_units_and_filters_range() {
+        use axum::{routing::get, Json, Router};
+        let app = Router::new().route(
+            "/newfqkline",
+            get(|| async {
+                Json(json!({"code": 0, "msg": "", "data": {"sh600519": {"day": [
+                    ["2026-12-24", "1500.00", "1510.00", "1520.00", "1490.00", "1000.00", {}, "0.66", "150000.00"],
+                    ["2026-12-25", "1510.00", "1532.00", "1542.00", "1520.00", "23102.00", {}, "0.18", "354109.47"],
+                    ["2026-12-28", "1530.00", "1535.00", "1540.00", "1525.00", "12000.00", {}, "0.10", "184000.00"]
+                ]}}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let rows = fetch_kline_tx_rows_url(
+            &http,
+            &format!("http://{addr}/newfqkline"),
+            "sh600519",
+            "600519",
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap(),
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(),
+        )
+        .await
+        .unwrap();
+        // 区间过滤：2026-12-28 不应返回
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["date"], "20261224");
+        assert_eq!(rows[1]["date"], "20261225");
+        // turnover 百分比 → 小数；amount 万元 → 元；volume 手 → 股（比例约 100）
+        assert!((rows[1]["turnover"].as_f64().unwrap() - 0.0018).abs() < 1e-12);
+        assert!((rows[1]["amount"].as_f64().unwrap() - 3_541_094_700.0).abs() < 1e-3);
+        assert_eq!(rows[0]["volume"].as_f64(), Some(100_000.0));
+        assert_eq!(rows[1]["volume"].as_f64(), Some(2_310_200.0));
         server.abort();
     }
     #[tokio::test]

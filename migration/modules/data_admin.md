@@ -175,8 +175,14 @@
 
 
 ## 2026-12-29 通达信 rustdx-complete 日K备用源
-- 日K补抓源链：腾讯 fqkline 主源 → 同花顺 Fuyao（若配置 API Key）→ 通达信 `rustdx-complete 1.17.0` 备用源。
+- 日K补抓源链：腾讯 `newfqkline` 主源（字段映射/量纲归一与 Python akshare `stock_zh_a_hist_tx` 对齐）→ 同花顺 Fuyao（若配置 API Key）→ 通达信 `rustdx-complete 1.17.0` 备用源。
 - 新增 `src/tdx.rs`：TCP 阻塞调用放入 `spawn_blocking` + 外层超时；`[tdx]` / `TDX_*` 配置；`vol` 手→股（×100）、过滤盘前 `vol==0` 占位；北交所与非 6 位代码快速拒绝；失败只 warn 不覆盖主链原始错误。
 - 价格迁移 `price_migrate.rs` 按年抓取同样使用 `store::fetch_kline_fallback_rows`（含备用链）。
 - 真实网络验证：`600000` 20261218~20261229 返回 8 根日K（最新 close=11.44, volume=79706400, amount=897613696）。
 - 单测：`tdx::tests` 4 项（市场映射/手转股与占位过滤/配置默认/禁用与非法代码不联网），`store::fetch_kline_chain_uses_rustdx_fallback_and_preserves_tx_error`（腾讯空→注入 rustdx 行兜底、腾讯失败且禁用 tdx 保留原错误、空结果不误报）。
+
+## 2026-12-29 同库全接口对拍修复（腾讯日线字段/单位）
+- 同库全量 GET 对拍（206 用例：196 完全一致，10 动态字段/实时源差异，0 功能差异）中发现并修复：Rust 腾讯日线此前只取 `fqkline` 的 6 列（无 amount/turnover，volume 为手），在 `ensure_kline_tx` 覆盖写时会把已有“股”单位成交量改成手。
+- 现改用 `proxy.finance.qq.com/.../newfqkline/get`（可用 `TENCENT_KLINE_URL` 覆盖）：过滤 `[start,end]`，`turnover /= 100`、`amount *= 10000`，按最新行 `amount/(volume*close) >= 50` 判定手→股 ×100（旧 fqkline 无 amount 时按手 ×100）；与 Python 抓取一致。
+- 真实网络验证 `600519` 20261101~20261225：两端均 40 行，20261225 `open=1518.75 close=1531.49 volume=2068100 amount=3166580600 turnover=0.0017`。
+- 单测：`store::tx_fixture_tests::fetch_kline_tx_rows_newfqkline_maps_units_and_filters_range`。

@@ -5,7 +5,7 @@
 |---|---|---|---|
 | fetcher.py | 涨停/炸板/跌停池、股票列表、日K（腾讯/东财）、两市成交额、交易日历、Snapshot | akshare + requests + 腾讯 | reqwest 直连对应公开 HTTP；重试上限 2（env `STOCK_FETCH_RETRY`，硬上限 3，非幂等不重试） |
 | thsdsource.py | 同花顺历史涨跌停池/人气榜/日K兜底/异动 | thsdk 2.0.2（闭源原生） | `hithink-finance-rs 0.1.1` 访问同花顺公开 Fuyao REST（API Key `HITHINK_FINANCE_API_KEY`）；真实 Key 在线验收通过（三池/历史K/人气榜/异动）；无 Key 保持 unavailable/503；行业映射仍走东财 f100，差异见 Q-002 |
-| （新增备用源） | A 股日K备用抓取 | 腾讯 fqkline + 同花顺 thsdk | 新增 `src/tdx.rs`：`rustdx-complete 1.17.0` TCP（腾讯→Fuyao→通达信），`spawn_blocking`+超时，`TDX_*`/`[tdx]` 配置；真实网络 600000 8行验证通过 |
+| （新增备用源） | A 股日K备用抓取 | 腾讯 fqkline + 同花顺 thsdk | 新增 `src/tdx.rs`：`rustdx-complete 1.17.0` TCP（腾讯 newfqkline→Fuyao→通达信），`spawn_blocking`+超时，`TDX_*`/`[tdx]` 配置；真实网络 600000 8行验证通过 |
 | data/rank_fetcher.py, market_live.py | 全网热榜（同花顺/东财/淘股吧）、实时行情、涨跌停变化 | requests + HTML 解析 | reqwest + regex/字符串解析 |
 | fundflow.py | 板块资金流（东财 push2delay、财联社降级、同花顺） | requests | reqwest；保留 25s 预算、3 次熔断、300s 冷却、last_good 缓存与降级；行业源见 Q-002 |
 | auction_logic.py | 集合竞价 AQS 评分 | 纯计算 + 东财/腾讯快照 | 纯 Rust 计算 + reqwest |

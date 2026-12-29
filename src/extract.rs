@@ -76,6 +76,9 @@ fn guess_path_field(path: &str) -> &'static str {
             "users" => "uid",
             "portfolio" => "pid",
             "game" => "sid",
+            "favorites" => "fid",
+            "subscriptions" => "sid",
+            "runs" => "rid",
             _ => continue,
         };
         return field;
@@ -257,4 +260,25 @@ pub fn py_truthy(v: Option<&serde_json::Value>) -> bool {
 #[allow(dead_code)]
 pub fn unprocessable_text(status: StatusCode, msg: &str) -> AppError {
     AppError::Http(status.as_u16(), msg.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_field_names_cover_wencai_integer_params() {
+        assert_eq!(guess_path_field("/api/wencai/favorites/abc"), "fid");
+        assert_eq!(guess_path_field("/api/wencai/subscriptions/abc"), "sid");
+        assert_eq!(
+            guess_path_field("/api/wencai/subscriptions/abc/runs/x"),
+            "sid"
+        );
+        assert_eq!(
+            guess_path_field("/api/wencai/subscriptions/1/runs/abc"),
+            "rid"
+        );
+        assert_eq!(guess_path_field("/api/watchlist/abc"), "wid");
+        assert_eq!(guess_path_field("/api/portfolio/abc"), "pid");
+    }
 }

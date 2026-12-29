@@ -63,7 +63,7 @@
 ## 差异 / 待确认
 - 可转债 universe 的 akshare（东财 datacenter-web）与同花顺兜底在 Rust 侧未实现：仅东财 clist 主源，失败时返回空池并保留错误文案（对应 NEEDS_CONFIRMATION Q-002）。
 - 美股行情名称字段若上游不声明 GBK charset，可能显示乱码（reqwest 无 encoding_rs 直接依赖）。
-- `_range_data` 的日 K 补抓使用腾讯 fqkline 兜底源（原 akshare 主源不可用）。
+- `_range_data` 的日 K 补抓使用腾讯 `newfqkline`（兼容旧 fqkline，成交额/换手率/成交量量纲已对齐 Python），失败后 Fuyao/通达信兜底。
 - 实时行情字段（美股 `updated_at`、加密货币 `market_cap`）随上游刷新，瞬时差异不属于迁移差异。
 
 ## 写接口 HTTP 场景对拍（2026-12-24 晚，14 步 0 差异）

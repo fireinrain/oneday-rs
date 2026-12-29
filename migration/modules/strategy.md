@@ -108,17 +108,12 @@
 
 ## 数据源差异 / 待确认
 
-- **外部日线补抓（Q-002）**：Python 使用 akshare 腾讯历史行情 + fqkline 兜底 + 同花顺 thsdk 第三源；
-  Rust 无 akshare，统一复用 `crate::store::ensure_kline_tx`（腾讯 fqkline，空/失败时依次用 Fuyao `prices/historical`、通达信 `rustdx-complete` 备用源兜底，
-  `web.ifzq.gtimg.cn/appstock/app/fqkline/get`）。差异：
-  - fqkline 只返回 date/open/close/high/low/volume，落库行 `turnover/amount` 为 NULL；
-    Python 主源会带 turnover/amount。对需要成交额/换手的策略（zhaban 的 VWAP、trend_resonance 的
-    `amount>=min_amount` 候选池等），**本地已有完整数据时两侧结果一致**；缺数且必须联网补抓时，
-    可能因列缺失产生数据差异。
-  - Rust 现网实测腾讯 fqkline 返回 WAF HTML（`error decoding response body`），补抓失败；
-    代码按源语义只记录 warn 日志、不写假数据，缺少 T+1/T+2 的行保持 `pending/no_kline`，
-    下轮重试。`ensure_code_klines` 并发 8、`ensure_signal_klines` 按覆盖度判定（末尾覆盖、
-    信号日齐全、行数 >= 80%）避免重复抓取。
+- **外部日线补抓（Q-002/Q-019）**：Python 使用 akshare 腾讯历史行情（底层 `newfqkline`）+ fqkline 兜底 + 同花顺 thsdk 第三源；
+  Rust 无 akshare，统一复用 `crate::store::ensure_kline_tx`（腾讯 `newfqkline` 主源，空/失败时依次用 Fuyao `prices/historical`、通达信 `rustdx-complete` 备用源兜底）；
+  2026-12-29 起已对齐字段与量纲：解析 `turnover/100`、`amount*10000`，按 `amount/(volume*close)` 阈值 50 统一成交量为股（旧 `fqkline` 无 amount 时按手 ×100）。
+  - 需要成交额/换手的策略（zhaban 的 VWAP、trend_resonance 的 `amount>=min_amount` 候选池等）本地已有完整数据时两侧一致；缺数联网补抓时若上游实时数据波动或 Fuyao/通达信备用源差异，按 Q-019 外部源差异记录。
+  - 补抓失败按源语义只记录 warn 日志、不写假数据，缺少 T+1/T+2 的行保持 `pending/no_kline`，下轮重试。
+    `ensure_code_klines` 并发 8、`ensure_signal_klines` 按覆盖度判定（末尾覆盖、信号日齐全、行数 >= 80%）避免重复抓取。
 - **时区**：Rust `created_at/updated_at/backtest_runs.created_at` 统一用北京时间
   `crate::time::now_iso_secs()`；Python 源用 `datetime.now()` 本地时间。当前测试环境本地即 +08:00，
   实测时间格式一致。
@@ -304,7 +299,7 @@ TOTAL_DIFFS 0
   排除 `created_at/updated_at` 时间戳外全字段，含 `meta_json/r_*/n_*/untradable/pending_reason/status`）
   + `pick_perf_snapshot` 表全字段。
 - `awaiting20261223` 在未补未来日线的 `work.db` 上出现差异，原因是双方都触发了外部日线补抓
-  （Python 主源能取到当日，Rust fqkline 被 WAF 拒绝）；这是外部数据源差异（Q-002），
+  （双方均已按 newfqkline 对齐，但外部上游实时数据可能波动）；属于外部数据源差异（Q-002/Q-019），
   在补齐日线的确定性副本上结果为 0 差异。
 - HTTP `/api/pick-perf/run?dates=20261223`：
 

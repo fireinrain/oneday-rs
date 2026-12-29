@@ -972,7 +972,9 @@ async fn kline_recent_ma_pct(state: &AppState, code: &str) -> AppResult<(RowMap,
     let mut ma = RowMap::new();
     for &n in &periods {
         let v = if closes.len() >= n && n > 0 {
-            let s: f64 = closes[closes.len() - n..].iter().sum();
+            let s: f64 = crate::modules::strategy::factors::py_sum_f64(
+                closes[closes.len() - n..].iter().copied(),
+            );
             Some(round_to(s / n as f64, 3))
         } else {
             None
