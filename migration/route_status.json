@@ -49,7 +49,7 @@
   "GET /api/data/status": {
     "status": "VERIFIED",
     "test": "冒烟 pool_dates 469 / kline_dates / kline_count / kline_codes / db_size；oracle HTTP 对拍：全字段 0 差异（db_size.bytes 依赖各自 DB 文件+WAL 当前大小，结构一致）",
-    "note": "price_migration 状态字段已离线夹具验证，真实 1.8GB 存量库后台自动迁移在线验收 PENDING（Q-016/Q-023）",
+    "note": "price_migration 状态字段已离线夹具验证，真实 1.8GB 存量库后台自动迁移在线验收 PENDING（Q-016）",
     "verification": "OFFLINE_VERIFIED_ONLINE_PENDING"
   },
   "POST /api/data/backup": {

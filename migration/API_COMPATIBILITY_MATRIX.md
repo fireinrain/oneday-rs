@@ -1,9 +1,9 @@
 # API 兼容性矩阵
 
 > 由 `migration/tools/gen_routes.py` 从 `migration/audit/openapi.json` 与 Python 路由扫描生成；迁移进展写入 `migration/route_status.json` 后重跑脚本。
-> 状态定义：`NOT_STARTED` / `IN_PROGRESS` / `IMPLEMENTED`（代码完成、契约验证未完成）/ `VERIFIED`（离线契约+集成测试通过；若标注 `OFFLINE_VERIFIED_ONLINE_PENDING` 表示真实外部服务/存量库在线验收仍待完成，见 NEEDS_CONFIRMATION Q-016/Q-023）/ `BLOCKED` / `WONT_MIGRATE`。
+> 状态定义：`NOT_STARTED` / `IN_PROGRESS` / `IMPLEMENTED`（代码完成、契约验证未完成）/ `VERIFIED`（离线契约+集成测试通过；若标注 `OFFLINE_VERIFIED_ONLINE_PENDING` 表示真实外部服务/存量库在线验收仍待完成，见 NEEDS_CONFIRMATION Q-016）/ `BLOCKED` / `WONT_MIGRATE`。
 
-> `VERIFIED` 不等于在线验收全部完成：`Verification` 列区分「离线/本地已验证」「离线与在线均已验证」与 `OFFLINE_VERIFIED_ONLINE_PENDING`。`wencai` 11 条与 `hot-rank/heat*` 3 条已于 2026-12-29 完成真实上游在线验证（Q-017/Q-023）；当前 pending：`/api/data/status` 的 price_migration 状态字段离线已验证，真实 1.8GB 存量库全量后台迁移尚未跑完（已完启动自动迁移/干跑/单票真实迁移，Q-016/Q-023）。
+> `VERIFIED` 不等于在线验收全部完成：`Verification` 列区分「离线/本地已验证」「离线与在线均已验证」与 `OFFLINE_VERIFIED_ONLINE_PENDING`。`wencai` 11 条与 `hot-rank/heat*` 3 条已于 2026-12-29 完成真实上游在线验证（Q-017/Q-023）；当前 pending：`/api/data/status` 的 price_migration 状态字段离线已验证，真实 1.8GB 存量库全量后台迁移尚未跑完（已完启动自动迁移/干跑/单票真实迁移，Q-016）。
 
 | ID | Method | Path | Module | Handler | Auth/Role | Request schema | Status codes | Rust 状态 | 验证范围 | Contract test | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -28,7 +28,7 @@
 | API-0019 | POST | /api/cb-volume/backfill | cb_volume | backfill | watchlist:write | query:force=False; query:days=45 | 200,422 | VERIFIED | 离线/本地已验证 | oracle 场景对拍（同一 DB 副本，Python TestClient vs Rust axum）0 差异：POST /api/cb-volume/backfill?days=10 → 两边均 {status:"ok", date:"20261224", detected:117, saved:117}；落库 cb_volume_pool 行集合与源完全一致。已补东财 datacenter-web 兜底源（akshare bond_cb_list_em 等价），并修复缺失报价("-")过滤差异；days=abc 422 已对齐 | 上游可达性未做端到端 |
 | API-0020 | GET | /api/crypto/snapshot | crypto | snapshot | watchlist:write |  | 200,422 | VERIFIED | 离线/本地已验证 | 手工冒烟 CoinLore + Gate 真实行情；oracle HTTP 对拍：结构性 0 差异；实时行情 market_cap=live*csupply 末位随 Gate 源刷新，瞬时差异 | Snapshot |
 | API-0021 | POST | /api/data/today | data | fetch_today | data:read |  | 200,422 | VERIFIED | 离线/本地已验证 | oracle 场景对拍 0 差异：小库不预置当日池时实时抓取 20261224 → {date:"20261224",status:"ok",fetched:true,limit_up:62,break:23,limit_down:14,trading_day:true} 与 Python 完全一致；已预置池+快照时返回 {date,status:"cached",fetched:false} 完全一致；周末/盘中分支为时间门禁未实测 | Fetch Today |
-| API-0022 | GET | /api/data/status | data | status | data:read |  | 200,422 | VERIFIED | OFFLINE_VERIFIED_ONLINE_PENDING | 冒烟 pool_dates 469 / kline_dates / kline_count / kline_codes / db_size；oracle HTTP 对拍：全字段 0 差异（db_size.bytes 依赖各自 DB 文件+WAL 当前大小，结构一致） | price_migration 状态字段已离线夹具验证，真实 1.8GB 存量库后台自动迁移在线验收 PENDING（Q-016/Q-023） |
+| API-0022 | GET | /api/data/status | data | status | data:read |  | 200,422 | VERIFIED | OFFLINE_VERIFIED_ONLINE_PENDING | 冒烟 pool_dates 469 / kline_dates / kline_count / kline_codes / db_size；oracle HTTP 对拍：全字段 0 差异（db_size.bytes 依赖各自 DB 文件+WAL 当前大小，结构一致） | price_migration 状态字段已离线夹具验证，真实 1.8GB 存量库后台自动迁移在线验收 PENDING（Q-016） |
 | API-0023 | GET | /api/data/health | data | health_report | data:read |  | 200,422 | VERIFIED | 离线/本地已验证 | 冒烟 8 张表滞后/覆盖/股票池/净收益缺口全字段；oracle HTTP 对拍：全字段 0 差异（checked_at 为当前时间，跨秒时不同） | pick_perf.pending_health 待 strategy 模块 |
 | API-0024 | POST | /api/data/backup | data | backup_start | data:read |  | 200,422 | VERIFIED | 离线/本地已验证 | oracle 场景对拍（小库 fixture，Python TestClient vs Rust axum）0 差异：start 返回 task_id/status=running；轮询 status=done/progress=100/finished=true/error=null；已完成任务 cancel 返回 {ok:true,finished:true,status:"done"}；下载 200（zip 内容二进制，忽略字节）；下载后再查 404「task not found」（产物已清理）。raw_size 两边一致 536576，zip_size 因压缩器/时间戳不同（14813 vs 15362）已忽略 | 备份接口 requires super_admin；大库(1.8GB)早前冒烟也已通过 |
 | API-0025 | GET | /api/data/backup/{task_id} | data | backup_status | data:read | path:task_id='REQUIRED' | 200,422 | VERIFIED | 离线/本地已验证 | 冒烟 进度轮询 / 未知任务 404；oracle HTTP 对拍 0 差异 | Backup Status |
