@@ -1,6 +1,6 @@
 [package]
 name = "oneday-rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.85"
 description = "日盈一个点 · A股复盘与选股回测系统（Rust / axum 后端）"
