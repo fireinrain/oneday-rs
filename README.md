@@ -253,3 +253,4 @@ cargo clippy --all-targets
 - `migration/NEEDS_CONFIRMATION.md`：待人工确认项（Q-001…）
 - `migration/modules/*.md`：各模块覆盖 API、缓存、调度导出、测试与差异
 - `migration/PORTING_GUIDE.md`：模块移植规范与共享基础设施 API
+- `migration/FRONTEND_POLLING.md`：前端统一市场时钟与轮询策略（`useMarketClock`/`useMarketPoll`、收盘停止/午休降频/隐藏暂停、各页面接口清单）
