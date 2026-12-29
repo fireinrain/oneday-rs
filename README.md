@@ -10,7 +10,7 @@ A 股复盘与选股回测系统，由原 Python FastAPI 项目（`fight-for-sto
   PBKDF2 密码哈希 + 7 天会话，登录失败限流（同 (IP,账号) 5 次 / 同 IP 20 次 / 15 分钟）
 - **异步运行时**：tokio
 - **数据库**：sqlx 0.8 + `Any` 驱动，无缝支持 SQLite / MySQL / PostgreSQL（`STOCK_DATABASE_URL` 切换）；启动时按方言幂等建表、自动无痛补齐旧库列/清理废弃对象/补索引并记录 `schema_version`（见 `migration/DB_MIGRATION.md`）。SQLite 走文件快照备份，MySQL / PostgreSQL 走逻辑导出（`data.sql` + `schema.sql` + `manifest.json` zip）
-- **缓存**：Redis（`redis` crate，保留原 `api/cache.py` key/TTL/single-flight/前缀失效/降级协议；Redis 不可用时自动降级直查）
+- **缓存**：Redis（`redis` crate，保留原 `api/cache.py` key/TTL/single-flight/前缀失效/降级协议；Redis 不可用时自动降级直查）；并补充进程内短 TTL Bytes/JSON 缓存（health 45s、dates 20~30s、overview 30s、data pool 30s、track pool 10s、hot_rank 5~10s）用于 Redis 不可用或高频只读场景
 - **HTTP 客户端**：reqwest（上游东财/腾讯/新浪/同花顺/财联社/CoinLore 等抓取）
 - **前端**：Vue 3 + Vite + TypeScript（`web/vite-app`，构建产物在编译期由 `build.rs` 打包进 Rust 二进制，由 `src/web.rs` 提供静态资源与 SPA fallback，运行时不再依赖磁盘 dist；通过 `[web].enabled` / `WEB_ENABLED` 可在运行时切换「内嵌前端」或「纯 API 模式」，打包始终内嵌前端）
 - **日志**：`tracing` + `tracing-subscriber` 控制台/文件双路输出；文件使用 `file-rotate` 按大小轮转（默认单文件 2 MiB、总数 3 = 1 活跃 + 2 归档）

@@ -590,10 +590,16 @@ async fn get_sector_history(
 }
 
 async fn sector_dates(state: &AppState) -> AppResult<Vec<String>> {
-    let mut set = std::collections::BTreeSet::new();
-    set.extend(sector_flow_dates(state, "em").await?);
-    set.extend(sector_flow_dates(state, "cls").await?);
-    Ok(set.into_iter().collect())
+    let v = state
+        .cache
+        .local_json("api:ff/sector_dates", 30, || async {
+            let mut set = std::collections::BTreeSet::new();
+            set.extend(sector_flow_dates(state, "em").await?);
+            set.extend(sector_flow_dates(state, "cls").await?);
+            Ok(serde_json::json!(set.into_iter().collect::<Vec<String>>()))
+        })
+        .await?;
+    serde_json::from_value(v).map_err(|e| AppError::Other(e.to_string()))
 }
 
 // ---------------------------------------------------------------- 抓取入库

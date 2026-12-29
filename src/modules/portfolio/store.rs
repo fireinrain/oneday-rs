@@ -1,5 +1,5 @@
 //! 组合相关 SQL（对齐 `app/data/store.py` 的 portfolio 段）。
-use crate::codes::{drop_bj_rows, is_bj_code, BJ_REJECT};
+use crate::codes::{is_bj_code, BJ_REJECT};
 use crate::db::{self, DbVal, RowMap};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
@@ -12,7 +12,7 @@ fn iso_now() -> String {
 /// 股票池模糊搜索：代码前缀 / 名称包含。
 pub async fn search_stock_list(state: &AppState, q: &str, limit: i64) -> AppResult<Vec<RowMap>> {
     let cond = crate::codes::non_bj_sql_condition("code");
-    let rows = db::fetch_all(
+    db::fetch_all(
         &state.db,
         &format!(
             "SELECT code, name FROM stock_list WHERE (code LIKE ? OR name LIKE ?) AND {cond} ORDER BY code LIMIT ?"
@@ -23,8 +23,7 @@ pub async fn search_stock_list(state: &AppState, q: &str, limit: i64) -> AppResu
             DbVal::Int(limit),
         ],
     )
-    .await?;
-    Ok(drop_bj_rows(rows, &["code"]))
+    .await
 }
 
 pub async fn create_portfolio(state: &AppState, name: &str, capital: f64) -> AppResult<i64> {
@@ -134,13 +133,13 @@ pub async fn delete_portfolio(state: &AppState, pid: i64) -> AppResult<u64> {
 }
 
 pub async fn get_positions(state: &AppState, pid: i64) -> AppResult<Vec<RowMap>> {
-    let rows = db::fetch_all(
+    let cond = crate::codes::non_bj_sql_condition("code");
+    db::fetch_all(
         &state.db,
-        "SELECT * FROM portfolio_position WHERE portfolio_id = ? ORDER BY id",
+        &format!("SELECT * FROM portfolio_position WHERE portfolio_id = ? AND {cond} ORDER BY id"),
         &[DbVal::Int(pid)],
     )
-    .await?;
-    Ok(drop_bj_rows(rows, &["code"]))
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -245,13 +244,13 @@ pub async fn add_trade(
 }
 
 pub async fn get_trades(state: &AppState, pid: i64) -> AppResult<Vec<RowMap>> {
-    let rows = db::fetch_all(
+    let cond = crate::codes::non_bj_sql_condition("code");
+    db::fetch_all(
         &state.db,
-        "SELECT * FROM portfolio_trade WHERE portfolio_id = ? ORDER BY id ASC",
+        &format!("SELECT * FROM portfolio_trade WHERE portfolio_id = ? AND {cond} ORDER BY id ASC"),
         &[DbVal::Int(pid)],
     )
-    .await?;
-    Ok(drop_bj_rows(rows, &["code"]))
+    .await
 }
 
 pub async fn save_nav(

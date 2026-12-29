@@ -99,6 +99,14 @@ async fn main() {
         // 调度器（后续模块化注册）
         oneday_rs::scheduler::start_all(state.clone());
 
+        // 启动后预热数据健康检查与日线计数缓存，避免首次 /api/data/health 冷启动扫描。
+        {
+            let st = state.clone();
+            tokio::spawn(async move {
+                let _ = oneday_rs::modules::data_admin::health::data_health(&st).await;
+            });
+        }
+
         // 代理池：Redis 有数据直接用，否则在线刷新（不阻塞启动）
         let st = state.clone();
         tokio::spawn(async move {

@@ -234,8 +234,14 @@ async fn capture_route(
 
 // ---------------------------------------------------------------- 读接口辅助
 pub async fn dates(state: &AppState) -> Value {
-    let ds = astore::call_auction_dates(state).await.unwrap_or_default();
-    json!({"dates": ds, "latest": ds.last()})
+    state
+        .cache
+        .local_json("api:auction/dates", 20, || async {
+            let ds = astore::call_auction_dates(state).await.unwrap_or_default();
+            Ok(json!({"dates": ds, "latest": ds.last()}))
+        })
+        .await
+        .unwrap_or_else(|_| json!({"dates": [], "latest": null}))
 }
 
 pub async fn history(state: &AppState, limit: i64) -> AppResult<Value> {

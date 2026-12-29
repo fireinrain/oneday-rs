@@ -89,3 +89,6 @@
 ## 2026-12-28 最新 Python `bd971dc0` 对齐
 - 自选列表前批量 `sync_adj_factors` 并共享因子序列 `series_map`；`range_data` 缓存 key 带因子签名（`latest_date.latest_factor`，空序列 `0`），补齐缺失 K 线后重载因子重算 key，仅至少一个 `pct_*` 非空才缓存 3600s。
 - `list_watchlist`/`quotes`/`cb_fetcher` 过滤北交所；`tx_symbol` 对北交所返回空串并修复 92 前缀误判；可转债列表排除北交所正股。
+
+## 2026-12-29 性能优化
+- `list_all` 与 `list_groups_impl` 的北交所过滤下推 SQL（`non_bj_sql_condition`），移除查询后的整表 `drop_bj_rows` 复制。

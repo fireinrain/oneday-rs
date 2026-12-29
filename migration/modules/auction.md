@@ -105,3 +105,6 @@
 - 前端同步 `AuctionValidationModal.vue` 样本池说明/剔除项/指南与 `api/index.ts` `universe` 类型并重建 `dist`。
 - 测试：`auction::validation` 7 项通过（新增 30 自然日窗口含首尾/空池、非近 30 日涨停股不参与评分与 `not_recent_zt` 计数、v3 缓存/旧版失效与后台任务断言）。
 
+
+## 2026-12-29 性能优化
+- `/api/auction/dates` 在原有 Redis `cached_ok` 外增加 20s 进程内 JSON 缓存，减少高频日期列表 SQL。

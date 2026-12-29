@@ -37,3 +37,6 @@
 
 ## 2026-12-28 最新 Python `bd971dc0` 对齐
 - `symbol` 对北交所返回空串（移除 bj 前缀）；`smartbox/search` 跳过 BJ；`valid_code` 6 位校验后拒绝 BJ；`portfolio/store` 读写路径 drop/拒绝 BJ。
+
+## 2026-12-29 性能优化
+- `search_stock_list` 移除重复内存北交所过滤；`get_positions`/`get_trades` 将北交所条件下推 SQL，避免全量行复制。

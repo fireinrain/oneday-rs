@@ -6,10 +6,13 @@ pub mod sentiment;
 pub mod store;
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use axum::body::Body;
 use axum::extract::State;
+use axum::http::header;
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -39,14 +42,14 @@ pub fn router() -> Router<AppState> {
 
 const NAME_TTL_SECS: u64 = 300;
 
-type NameCache = Mutex<(Option<Instant>, HashMap<String, String>)>;
+type NameCache = Mutex<(Option<Instant>, Arc<HashMap<String, String>>)>;
 
 fn name_cache() -> &'static NameCache {
     static C: OnceLock<NameCache> = OnceLock::new();
-    C.get_or_init(|| Mutex::new((None, HashMap::new())))
+    C.get_or_init(|| Mutex::new((None, Arc::new(HashMap::new()))))
 }
 
-async fn name_map(state: &AppState) -> HashMap<String, String> {
+async fn name_map(state: &AppState) -> Arc<HashMap<String, String>> {
     {
         let guard = name_cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ts) = guard.0 {
@@ -69,9 +72,10 @@ async fn name_map(state: &AppState) -> HashMap<String, String> {
             Some((code, name))
         })
         .collect();
+    let arc = Arc::new(map);
     let mut guard = name_cache().lock().unwrap_or_else(|e| e.into_inner());
-    *guard = (Some(Instant::now()), map.clone());
-    map
+    *guard = (Some(Instant::now()), arc.clone());
+    arc
 }
 
 fn stock_name(cache: &HashMap<String, String>, code: &str) -> String {
@@ -91,37 +95,51 @@ fn by_source_map(rows: &[RowMap]) -> HashMap<String, Vec<RowMap>> {
     by
 }
 
+fn prev_rank_by_source(prev_rows: &[RowMap]) -> HashMap<String, HashMap<String, i64>> {
+    let mut by: HashMap<String, HashMap<String, i64>> = HashMap::new();
+    for r in prev_rows {
+        let Some(src) = r.get("source").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(code) = r.get("code").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(rank) = r.get("rank").and_then(Value::as_i64) else {
+            continue;
+        };
+        by.entry(src.to_string())
+            .or_default()
+            .insert(code.to_string(), rank);
+    }
+    by
+}
+
+#[cfg(test)]
 fn prev_rank_map(prev_rows: &[RowMap], source: &str) -> HashMap<String, i64> {
-    let by = by_source_map(prev_rows);
-    by.get(source)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|r| {
-                    let code = r.get("code").and_then(Value::as_str)?.to_string();
-                    let rank = r.get("rank").and_then(Value::as_i64)?;
-                    Some((code, rank))
-                })
-                .collect()
-        })
+    prev_rank_by_source(prev_rows)
+        .remove(source)
         .unwrap_or_default()
 }
 
-fn decorate(
-    rows: &[RowMap],
+fn decorate_iter<'a, I>(
+    rows: I,
     prev: &HashMap<String, i64>,
     names: &HashMap<String, String>,
-) -> Vec<Value> {
-    rows.iter()
+) -> Vec<Value>
+where
+    I: IntoIterator<Item = &'a RowMap>,
+{
+    rows.into_iter()
         .map(|r| {
-            let code = r.get("code").and_then(Value::as_str).unwrap_or("").to_string();
-            let prev_rank = prev.get(&code).copied();
+            let code = r.get("code").and_then(Value::as_str).unwrap_or("");
+            let prev_rank = prev.get(code).copied();
             let cur = r.get("rank").and_then(Value::as_i64);
             let name = r
                 .get("name")
                 .and_then(Value::as_str)
                 .filter(|n| !n.is_empty())
                 .map(str::to_string)
-                .unwrap_or_else(|| stock_name(names, &code));
+                .unwrap_or_else(|| stock_name(names, code));
             json!({
                 "rank": cur,
                 "code": code,
@@ -135,6 +153,14 @@ fn decorate(
             })
         })
         .collect()
+}
+
+fn decorate(
+    rows: &[RowMap],
+    prev: &HashMap<String, i64>,
+    names: &HashMap<String, String>,
+) -> Vec<Value> {
+    decorate_iter(rows.iter(), prev, names)
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,39 +247,30 @@ async fn build_live(state: &AppState, limit: i64) -> Value {
     let prev_ts = store::prev_ts(state, &ts).await.unwrap_or(None);
     let time = crate::time::now_cn().format("%Y-%m-%d %H:%M").to_string();
     let names = name_map(state).await;
+    let prev_by = match &prev_ts {
+        Some(pt) => {
+            prev_rank_by_source(&store::range(state, pt, pt, None).await.unwrap_or_default())
+        }
+        None => HashMap::new(),
+    };
+    let empty_map: HashMap<String, i64> = HashMap::new();
     let mut sources: Vec<Value> = Vec::new();
     if !cached_snap.is_empty() {
         let by = by_source_map(&cached_snap);
         for src in SOURCES {
-            let prev_map = match &prev_ts {
-                Some(pt) => prev_rank_map(
-                    &store::range(state, pt, pt, Some(src))
-                        .await
-                        .unwrap_or_default(),
-                    src,
-                ),
-                None => HashMap::new(),
-            };
+            let prev_map = prev_by.get(src).unwrap_or(&empty_map);
             let mut rr = by.get(src).cloned().unwrap_or_default();
             rr.sort_by_key(|x| x.get("rank").and_then(Value::as_i64).unwrap_or(999));
             sources.push(json!({
                 "source": src, "label": source_label(src),
-                "rows": decorate(&rr, &prev_map, &names), "from_db": true,
+                "rows": decorate(&rr, prev_map, names.as_ref()), "from_db": true,
             }));
         }
         return json!({"ts": ts, "prev_ts": prev_ts, "time": time, "sources": sources});
     }
     let fetched = rank::fetch_all(state, limit).await;
     for src in SOURCES {
-        let prev_map = match &prev_ts {
-            Some(pt) => prev_rank_map(
-                &store::range(state, pt, pt, Some(src))
-                    .await
-                    .unwrap_or_default(),
-                src,
-            ),
-            None => HashMap::new(),
-        };
+        let prev_map = prev_by.get(src).unwrap_or(&empty_map);
         let rows: Vec<RowMap> = fetched
             .get(src)
             .and_then(Value::as_array)
@@ -264,7 +281,7 @@ async fn build_live(state: &AppState, limit: i64) -> Value {
             .collect();
         sources.push(json!({
             "source": src, "label": source_label(src),
-            "rows": decorate(&rows, &prev_map, &names), "from_db": false,
+            "rows": decorate(&rows, prev_map, names.as_ref()), "from_db": false,
         }));
     }
     json!({"ts": ts, "prev_ts": prev_ts, "time": time, "sources": sources})
@@ -306,15 +323,33 @@ async fn intraday(
     .await
 }
 
-async fn snapshots(State(state): State<AppState>) -> AppResult<Json<Value>> {
+async fn snapshots(State(state): State<AppState>) -> AppResult<Response> {
     let times = store::snapshot_times(&state).await?;
-    Ok(crate::response::success(json!({"times": times})))
+    let key = format!(
+        "api:hot_rank/snapshots:{}:{}:{}",
+        times.len(),
+        times.first().cloned().unwrap_or_default(),
+        times.last().cloned().unwrap_or_default()
+    );
+    let bytes = state
+        .cache
+        .local_bytes(&key, 5, || async {
+            let v = json!({"code": 0, "message": "ok", "data": {"times": times}});
+            let raw = serde_json::to_vec(&v).map_err(|e| AppError::Other(e.to_string()))?;
+            Ok(bytes::Bytes::from(raw))
+        })
+        .await?;
+    Ok(Response::builder()
+        .status(200)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty())))
 }
 
 async fn history(
     State(state): State<AppState>,
     ApiQuery(q): ApiQuery<TsQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Response> {
     let times = store::snapshot_times(&state).await?;
     if times.is_empty() {
         return Err(AppError::not_found("暂无热榜快照，请先抓取"));
@@ -327,32 +362,68 @@ async fn history(
     if !times.contains(&t) {
         return Err(AppError::not_found(format!("无 {t} 时段的快照")));
     }
-    let rows = store::get_snapshot(&state, &t).await?;
     let prev_ts = store::prev_ts(&state, &t).await?;
-    let names = name_map(&state).await;
-    let mut sources: Vec<Value> = Vec::new();
-    for src in SOURCES {
-        let prev_map = match &prev_ts {
-            Some(pt) => prev_rank_map(&store::range(&state, pt, pt, Some(src)).await?, src),
-            None => HashMap::new(),
-        };
-        let mut rr: Vec<RowMap> = rows
-            .iter()
-            .filter(|r| r.get("source").and_then(Value::as_str) == Some(src))
-            .cloned()
-            .collect();
-        rr.sort_by_key(|x| x.get("rank").and_then(Value::as_i64).unwrap_or(999));
-        sources.push(json!({
-            "source": src, "label": source_label(src),
-            "rows": decorate(&rr, &prev_map, &names), "from_db": true,
-        }));
-    }
-    let time = chrono::NaiveDateTime::parse_from_str(&t, "%Y%m%d%H%M")
-        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or(t.clone());
-    Ok(crate::response::success(json!({
-        "ts": t, "prev_ts": prev_ts, "time": time, "sources": sources,
-    })))
+    let sig = crate::db::fetch_one(
+        &state.db,
+        "SELECT COUNT(*) AS n, COALESCE(SUM(rank), 0) AS s FROM hot_rank_snapshot WHERE snap_ts = ?",
+        &[crate::db::DbVal::text(&t)],
+    )
+    .await
+    .ok()
+    .flatten();
+    let sig_text = sig
+        .as_ref()
+        .map(|r| {
+            r.values()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join(":")
+        })
+        .unwrap_or_default();
+    let key = format!(
+        "api:hot_rank/history:{t}:{}:{sig_text}",
+        prev_ts.clone().unwrap_or_default()
+    );
+    let t_for_key = t.clone();
+    let bytes = state
+        .cache
+        .local_bytes(&key, 10, || async {
+            let rows = store::get_snapshot(&state, &t_for_key).await?;
+            let names = name_map(&state).await;
+            let prev_by = match &prev_ts {
+                Some(pt) => prev_rank_by_source(&store::range(&state, pt, pt, None).await?),
+                None => HashMap::new(),
+            };
+            let empty_map: HashMap<String, i64> = HashMap::new();
+            let mut sources: Vec<Value> = Vec::new();
+            for src in SOURCES {
+                let prev_map = prev_by.get(src).unwrap_or(&empty_map);
+                let mut rr: Vec<&RowMap> = rows
+                    .iter()
+                    .filter(|r| r.get("source").and_then(Value::as_str) == Some(src))
+                    .collect();
+                rr.sort_by_key(|x| x.get("rank").and_then(Value::as_i64).unwrap_or(999));
+                sources.push(json!({
+                    "source": src, "label": source_label(src),
+                    "rows": decorate_iter(rr, prev_map, names.as_ref()), "from_db": true,
+                }));
+            }
+            let time = chrono::NaiveDateTime::parse_from_str(&t_for_key, "%Y%m%d%H%M")
+                .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or(t_for_key.clone());
+            let v = json!({
+                "code": 0, "message": "ok",
+                "data": {"ts": t_for_key, "prev_ts": prev_ts, "time": time, "sources": sources},
+            });
+            let raw = serde_json::to_vec(&v).map_err(|e| AppError::Other(e.to_string()))?;
+            Ok(bytes::Bytes::from(raw))
+        })
+        .await?;
+    Ok(Response::builder()
+        .status(200)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty())))
 }
 
 async fn trend(
@@ -488,7 +559,7 @@ async fn evolution(
                     })
                 })
                 .collect();
-            json!({"code": code, "name": stock_name(&names, &code), "series": series})
+            json!({"code": code, "name": stock_name(names.as_ref(), &code), "series": series})
         })
         .collect();
     Ok(crate::response::success(json!({

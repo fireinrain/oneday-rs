@@ -41,6 +41,8 @@ struct Inner {
     probe_lock: Mutex<()>,
     next_probe_ms: std::sync::atomic::AtomicU64,
     key_locks: Arc<DashMap<String, Arc<KeyLock>>>,
+    /// 进程内短 TTL 缓存（Redis 不可用/低延迟场景补充，不替代 Redis 协议）
+    local: Arc<DashMap<String, (Instant, bytes::Bytes)>>,
 }
 
 #[derive(Clone)]
@@ -161,6 +163,7 @@ impl AppCache {
                 probe_lock: Mutex::new(()),
                 next_probe_ms: std::sync::atomic::AtomicU64::new(0),
                 key_locks: Arc::new(DashMap::new()),
+                local: Arc::new(DashMap::new()),
             }),
         }
     }
@@ -361,6 +364,78 @@ impl AppCache {
         Ok(result)
     }
 
+    /// 进程内短 TTL bytes 缓存（single-flight，错误不缓存）。
+    pub async fn local_bytes<F, Fut>(
+        &self,
+        key: &str,
+        ttl_secs: u64,
+        factory: F,
+    ) -> AppResult<bytes::Bytes>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = AppResult<bytes::Bytes>>,
+    {
+        if let Some(entry) = self.inner.local.get(key) {
+            if Instant::now() < entry.0 {
+                return Ok(entry.1.clone());
+            }
+        }
+        self.inner.local.remove(key);
+        let guard = self.lock_for(key).await;
+        let _held = guard.entry.lock.lock().await;
+        if let Some(entry) = self.inner.local.get(key) {
+            if Instant::now() < entry.0 {
+                return Ok(entry.1.clone());
+            }
+        }
+        self.inner.local.remove(key);
+        let bytes = factory().await?;
+        let now = Instant::now();
+        if self.inner.local.len() >= 512 {
+            self.inner.local.retain(|_, (exp, _)| *exp > now);
+            if self.inner.local.len() >= 512 {
+                self.inner.local.clear();
+            }
+        }
+        self.inner.local.insert(
+            key.to_string(),
+            (now + Duration::from_secs(ttl_secs.max(1)), bytes.clone()),
+        );
+        Ok(bytes)
+    }
+
+    /// 进程内短 TTL JSON 缓存（data Value）。
+    pub async fn local_json<F, Fut>(&self, key: &str, ttl_secs: u64, factory: F) -> AppResult<Value>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = AppResult<Value>>,
+    {
+        let bytes = self
+            .local_bytes(key, ttl_secs, || async {
+                let v = factory().await?;
+                let raw = serde_json::to_vec(&v)
+                    .map_err(|e| crate::error::AppError::Other(e.to_string()))?;
+                Ok::<bytes::Bytes, crate::error::AppError>(bytes::Bytes::from(raw))
+            })
+            .await?;
+        serde_json::from_slice(&bytes).map_err(|e| crate::error::AppError::Other(e.to_string()))
+    }
+
+    pub fn local_remove_prefix(&self, prefix: &str) -> usize {
+        let keys: Vec<String> = self
+            .inner
+            .local
+            .iter()
+            .filter(|e| e.key().starts_with(prefix))
+            .map(|e| e.key().clone())
+            .collect();
+        let n = keys.len();
+        for k in keys {
+            self.inner.local.remove(&k);
+        }
+        n
+    }
+
     /// 直接读 JSON（对应 Python `r.get(key)` + `json.loads`）
     pub async fn get_json(&self, key: &str) -> Option<Value> {
         let conn = self.inner.redis().await?;
@@ -430,10 +505,11 @@ impl AppCache {
     /// 按前缀失效（SCAN + 边界过滤，对应 Python `invalidate_prefix`）。
     /// 前缀后必须紧跟 `/` 或 `:`，避免 `api:review` 误删 `api:reviewx`。
     pub async fn invalidate_prefix(&self, prefix: &str) -> usize {
+        let local_n = self.local_remove_prefix(prefix);
         let Some(mut conn) = self.inner.redis().await else {
-            return 0;
+            return local_n;
         };
-        let mut n = 0usize;
+        let mut n = local_n;
         let mut cursor: u64 = 0;
         let pattern = format!("{prefix}*");
         let head = prefix.len();
@@ -591,3 +667,84 @@ fn _instant_marker() -> Instant {
 }
 
 pub type CacheResult<T> = AppResult<T>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn local_bytes_caches_single_flight_and_errors_not_cached() {
+        let cache = AppCache::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let c = cache.clone();
+            let calls = calls.clone();
+            tasks.push(tokio::spawn(async move {
+                c.local_bytes("t:key", 30, || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    Ok(bytes::Bytes::from_static(b"ok"))
+                })
+                .await
+                .unwrap()
+            }));
+        }
+        for t in tasks {
+            assert_eq!(t.await.unwrap(), bytes::Bytes::from_static(b"ok"));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // 错误不写缓存
+        let err = cache
+            .local_bytes("t:err", 30, || async {
+                Err::<bytes::Bytes, _>(crate::error::AppError::Other("boom".into()))
+            })
+            .await;
+        assert!(err.is_err());
+        let ok = cache
+            .local_bytes("t:err", 30, || async {
+                Ok(bytes::Bytes::from_static(b"after"))
+            })
+            .await
+            .unwrap();
+        assert_eq!(ok, bytes::Bytes::from_static(b"after"));
+    }
+
+    #[tokio::test]
+    async fn local_json_and_prefix_removal() {
+        let cache = AppCache::new();
+        let v = cache
+            .local_json("api:demo:1", 30, || async {
+                Ok(serde_json::json!({"a": 1}))
+            })
+            .await
+            .unwrap();
+        assert_eq!(v["a"], 1);
+        assert_eq!(cache.local_remove_prefix("api:demo"), 1);
+        assert_eq!(cache.local_remove_prefix("api:demo"), 0);
+    }
+
+    #[tokio::test]
+    async fn local_bytes_expires_after_ttl() {
+        let cache = AppCache::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        for i in 0..2 {
+            let c = calls.clone();
+            let out = cache
+                .local_bytes("ttl:key", 1, || async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    Ok(bytes::Bytes::from(format!("v{n}")))
+                })
+                .await
+                .unwrap();
+            if i == 0 {
+                assert_eq!(out, bytes::Bytes::from_static(b"v1"));
+                tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            } else {
+                assert_eq!(out, bytes::Bytes::from_static(b"v2"));
+            }
+        }
+    }
+}

@@ -61,27 +61,57 @@ pub async fn snapshot_exists(state: &AppState, ts: &str, source: &str) -> AppRes
 }
 
 pub async fn get_snapshot(state: &AppState, ts: &str) -> AppResult<Vec<RowMap>> {
-    let rows = db::fetch_all(
+    let cond = crate::codes::non_bj_sql_condition("code");
+    db::fetch_all(
         &state.db,
-        "SELECT * FROM hot_rank_snapshot WHERE snap_ts = ? ORDER BY source, rank",
+        &format!(
+            "SELECT * FROM hot_rank_snapshot WHERE snap_ts = ? AND {cond} ORDER BY source, rank"
+        ),
         &[DbVal::text(ts)],
     )
-    .await?;
-    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
+    .await
 }
 
 /// 全部已有快照小时，倒序（最新在前）。
 pub async fn snapshot_times(state: &AppState) -> AppResult<Vec<String>> {
-    let rows = db::fetch_all(
+    let sig = db::fetch_one(
         &state.db,
-        "SELECT DISTINCT snap_ts FROM hot_rank_snapshot ORDER BY snap_ts DESC",
+        "SELECT COUNT(*) AS n, COALESCE(MAX(snap_ts), '') AS m FROM hot_rank_snapshot",
         &[],
     )
-    .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|r| r.get("snap_ts").and_then(Value::as_str).map(str::to_string))
-        .collect())
+    .await
+    .ok()
+    .flatten();
+    let n = sig
+        .as_ref()
+        .and_then(|r| r.get("n"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let m = sig
+        .as_ref()
+        .and_then(|r| r.get("m"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let key = format!("api:hot_rank/snapshot_times:{n}:{m}");
+    let bytes = state
+        .cache
+        .local_bytes(&key, 10, || async {
+            let rows = db::fetch_all(
+                &state.db,
+                "SELECT DISTINCT snap_ts FROM hot_rank_snapshot ORDER BY snap_ts DESC",
+                &[],
+            )
+            .await?;
+            let times: Vec<String> = rows
+                .into_iter()
+                .filter_map(|r| r.get("snap_ts").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            let raw = serde_json::to_vec(&times)
+                .map_err(|e| crate::error::AppError::Other(e.to_string()))?;
+            Ok(bytes::Bytes::from(raw))
+        })
+        .await?;
+    serde_json::from_slice(&bytes).map_err(|e| crate::error::AppError::Other(e.to_string()))
 }
 
 /// 删除 keep_days 天之前的快照；`keep_days<=0` 视为不清理。
@@ -124,13 +154,12 @@ pub async fn trend(
     if crate::codes::is_bj_code(code) {
         return Ok(Vec::new());
     }
-    let rows = db::fetch_all(
+    db::fetch_all(
         &state.db,
         "SELECT * FROM hot_rank_snapshot WHERE code = ? AND source = ? AND snap_ts BETWEEN ? AND ? ORDER BY snap_ts",
         &[DbVal::text(code), DbVal::text(source), DbVal::text(start), DbVal::text(end)],
     )
-    .await?;
-    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
+    .await
 }
 
 /// 小时区间的全部快照（可选按平台过滤），按 snap_ts, source, rank 排序。
@@ -140,25 +169,25 @@ pub async fn range(
     end: &str,
     source: Option<&str>,
 ) -> AppResult<Vec<RowMap>> {
-    let rows = match source {
+    let cond = crate::codes::non_bj_sql_condition("code");
+    match source {
         Some(src) => {
             db::fetch_all(
                 &state.db,
-                "SELECT * FROM hot_rank_snapshot WHERE snap_ts BETWEEN ? AND ? AND source = ? ORDER BY snap_ts, source, rank",
+                &format!("SELECT * FROM hot_rank_snapshot WHERE snap_ts BETWEEN ? AND ? AND source = ? AND {cond} ORDER BY snap_ts, source, rank"),
                 &[DbVal::text(start), DbVal::text(end), DbVal::text(src)],
             )
-            .await?
+            .await
         }
         None => {
             db::fetch_all(
                 &state.db,
-                "SELECT * FROM hot_rank_snapshot WHERE snap_ts BETWEEN ? AND ? ORDER BY snap_ts, source, rank",
+                &format!("SELECT * FROM hot_rank_snapshot WHERE snap_ts BETWEEN ? AND ? AND {cond} ORDER BY snap_ts, source, rank"),
                 &[DbVal::text(start), DbVal::text(end)],
             )
-            .await?
+            .await
         }
-    };
-    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
+    }
 }
 
 /// 比指定小时更早的最近一个已有快照小时。

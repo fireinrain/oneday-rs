@@ -36,13 +36,13 @@ pub async fn get_pool(
     end: &str,
 ) -> AppResult<Vec<RowMap>> {
     let table = pool_table(kind);
-    let rows = db::fetch_all(
+    let cond = crate::codes::non_bj_sql_condition("code");
+    db::fetch_all(
         pool,
-        &format!("SELECT * FROM {table} WHERE date BETWEEN ? AND ? ORDER BY date, code"),
+        &format!("SELECT * FROM {table} WHERE date BETWEEN ? AND ? AND {cond} ORDER BY date, code"),
         &[DbVal::text(start), DbVal::text(end)],
     )
-    .await?;
-    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
+    .await
 }
 
 pub async fn get_pool_dates(pool: &AnyPool, kind: &str) -> AppResult<Vec<String>> {

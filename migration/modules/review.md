@@ -32,3 +32,7 @@
   `/api/auth/logout`、`/api/auth/me` 外均要求登录，未登录 401「需要登录」；
   未匹配的 `/api/*` 路径由未加门禁的 404 兜底处理，与 FastAPI 一致）。
 - `/api/docs`、`/api/openapi.json`：已实现（`src/modules/system.rs` + `swagger_ui.html` + 嵌入 `migration/audit/openapi.json`；Q-013 已闭环），与 Python 输出 0 差异。
+
+## 2026-12-29 性能优化
+- `daily_overview` 先取一次 `trading_dates`，当前/前一日涨停池与三池/成交额查询合并或并行执行，减少串行 SQL。
+- `/api/review/dates`、`/api/review/overview` 在 Redis 协议缓存外补充进程内 30s Bytes 缓存（签名校验数据变化），返回 pre-serialized JSON Response。

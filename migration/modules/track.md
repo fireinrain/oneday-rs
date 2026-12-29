@@ -45,3 +45,7 @@
 ## 2026-12-28 最新 Python `bd971dc0` 对齐
 - 北交所守卫：limit_up 入池排除 `688` 与 BJ（含 92）、`add_manual` 拒绝 BJ、`refresh_all` 活跃过滤 BJ、`get_track_pool` 读路径 drop BJ、`add_track_pool` 拒绝 BJ。
 - `refresh_entered` 改用按 `zt_date/entered_date` 锚定的 qfq 序列并计算 `anchor_f`，止损/止盈/移动止盈写入 `exit_raw`（`raw_close` 优先或 qfq→raw 换算）；support backfill 使用 qfq anchor。
+
+## 2026-12-29 性能优化
+- `get_track_pool` 将北交所过滤下推 SQL（移除全量 `drop_bj_rows` 复制）。
+- `/api/track/pool`、`/api/track/ready` 按过滤条件 + 数据签名缓存最终信封 JSON Bytes（10s TTL，签名含 COUNT/MAX(id)/MAX(updated_at)），避免 1.7MB 响应重复序列化。

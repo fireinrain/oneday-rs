@@ -6,7 +6,10 @@ mod support;
 
 pub use engine::{CATCH_UP_LOOKBACK, MAX_TRACK_DAYS};
 
+use axum::body::Body;
 use axum::extract::State;
+use axum::http::header;
+use axum::response::Response;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -221,11 +224,8 @@ pub(crate) async fn get_track_pool(state: &AppState, f: &TrackFilter) -> AppResu
                 .into(),
         );
     }
-    let where_ = if clauses.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", clauses.join(" AND "))
-    };
+    clauses.push(crate::codes::non_bj_sql_condition("code"));
+    let where_ = format!(" WHERE {}", clauses.join(" AND "));
     let allowed = [
         "entry_score",
         "pull_pct",
@@ -242,13 +242,71 @@ pub(crate) async fn get_track_pool(state: &AppState, f: &TrackFilter) -> AppResu
         "entry_score"
     };
     let dir = if f.sort_dir == "desc" { "DESC" } else { "ASC" };
-    let rows = db::fetch_all(
+    db::fetch_all(
         &state.db,
         &format!("SELECT * FROM track_pool{where_} ORDER BY {col} {dir}, id DESC"),
         &binds,
     )
-    .await?;
-    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
+    .await
+}
+
+fn track_filter_sig(f: &TrackFilter) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        f.status.as_deref().unwrap_or(""),
+        f.min_days.map(|v| v.to_string()).unwrap_or_default(),
+        f.max_days.map(|v| v.to_string()).unwrap_or_default(),
+        f.industry.as_deref().unwrap_or(""),
+        f.sort_by,
+        f.sort_dir,
+        f.view
+    )
+}
+
+async fn track_pool_bytes(state: &AppState, f: &TrackFilter) -> AppResult<bytes::Bytes> {
+    let row = db::fetch_one(
+        &state.db,
+        "SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), '') AS u, \
+         COALESCE(MAX(id), 0) AS m FROM track_pool",
+        &[],
+    )
+    .await
+    .unwrap_or(None);
+    let n = row
+        .as_ref()
+        .and_then(|r| r.get("n"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let u = row
+        .as_ref()
+        .and_then(|r| r.get("u"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let m = row
+        .as_ref()
+        .and_then(|r| r.get("m"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let raw = track_filter_sig(f);
+    let digest = format!("{:x}", md5::compute(raw.as_bytes()));
+    let key = format!("api:track/pool:{}:{n}:{m}:{u}", &digest[..12]);
+    state
+        .cache
+        .local_bytes(&key, 10, || async {
+            let rows = get_track_pool(state, f).await?;
+            let v = json!({"code": 0, "message": "ok", "data": {"pool": attach_kelly(rows)}});
+            let raw = serde_json::to_vec(&v).map_err(|e| AppError::Other(e.to_string()))?;
+            Ok(bytes::Bytes::from(raw))
+        })
+        .await
+}
+
+fn bytes_response(b: bytes::Bytes) -> Response {
+    Response::builder()
+        .status(200)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(b))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
 async fn get_track_by_id(state: &AppState, tid: i64) -> AppResult<Option<RowMap>> {
@@ -357,10 +415,9 @@ async fn get_pool(
     State(state): State<AppState>,
     user: AuthUser,
     ApiQuery(f): ApiQuery<TrackFilter>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Response> {
     user.require_perm("data:write")?;
-    let rows = get_track_pool(&state, &f).await?;
-    Ok(success(json!({"pool": attach_kelly(rows)})))
+    Ok(bytes_response(track_pool_bytes(&state, &f).await?))
 }
 
 async fn get_detail(
@@ -377,7 +434,7 @@ async fn get_detail(
     Ok(success(json!({"track": t, "daily": daily})))
 }
 
-async fn get_ready(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+async fn get_ready(State(state): State<AppState>, user: AuthUser) -> AppResult<Response> {
     user.require_perm("data:write")?;
     let f = TrackFilter {
         status: Some("ready".into()),
@@ -385,8 +442,7 @@ async fn get_ready(State(state): State<AppState>, user: AuthUser) -> AppResult<J
         sort_dir: "desc".into(),
         ..Default::default()
     };
-    let rows = get_track_pool(&state, &f).await?;
-    Ok(success(json!({"pool": attach_kelly(rows)})))
+    Ok(bytes_response(track_pool_bytes(&state, &f).await?))
 }
 
 async fn summary(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {

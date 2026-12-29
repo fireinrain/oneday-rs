@@ -533,13 +533,13 @@ async fn remove_group_item(
 
 // ---------------------------------------------------------------- store
 async fn list_all(state: &AppState) -> AppResult<Vec<RowMap>> {
-    let rows = db::fetch_all(
+    let cond = crate::codes::non_bj_sql_condition("code");
+    db::fetch_all(
         &state.db,
-        "SELECT * FROM watchlist ORDER BY sort_order, id",
+        &format!("SELECT * FROM watchlist WHERE {cond} ORDER BY sort_order, id"),
         &[],
     )
-    .await?;
-    Ok(crate::codes::drop_bj_rows(rows, &["code"]))
+    .await
 }
 
 async fn add_one(state: &AppState, code: &str, name: &str, kind: &str) -> AppResult<i64> {
@@ -614,15 +614,18 @@ async fn list_groups_impl(state: &AppState) -> AppResult<Vec<Value>> {
         &[],
     )
     .await?;
+    let cond = crate::codes::non_bj_sql_condition("w.code");
     let items = db::fetch_all(
         &state.db,
-        "SELECT gi.group_id, gi.watchlist_id, gi.sort_order, w.code, w.name, w.kind, \
-         w.sort_order as wl_sort_order FROM watchlist_group_item gi \
-         JOIN watchlist w ON w.id = gi.watchlist_id ORDER BY gi.group_id, gi.sort_order, gi.id",
+        &format!(
+            "SELECT gi.group_id, gi.watchlist_id, gi.sort_order, w.code, w.name, w.kind, \
+             w.sort_order as wl_sort_order FROM watchlist_group_item gi \
+             JOIN watchlist w ON w.id = gi.watchlist_id WHERE {cond} \
+             ORDER BY gi.group_id, gi.sort_order, gi.id"
+        ),
         &[],
     )
     .await?;
-    let items = crate::codes::drop_bj_rows(items, &["code"]);
     let mut by_gid: std::collections::HashMap<i64, Vec<Value>> = std::collections::HashMap::new();
     for it in items {
         let gid = it.get("group_id").and_then(Value::as_i64).unwrap_or(0);

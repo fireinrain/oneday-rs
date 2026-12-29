@@ -72,8 +72,9 @@ fn limit_up_default() -> String {
 
 async fn pool(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Query(q): axum::extract::Query<PoolQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Response> {
     if !["limit_up", "break", "limit_down"].contains(&q.kind.as_str()) {
         return Err(AppError::bad_request(
             "kind must be limit_up|break|limit_down",
@@ -88,8 +89,70 @@ async fn pool(
     } else {
         (q.start.clone(), q.end.clone())
     };
-    let rows = store::get_pool(&state.db, &q.kind, &start, &end).await?;
-    Ok(success(json!({"kind": q.kind, "rows": rows})))
+    let table = store::pool_table(&q.kind);
+    let cond = crate::codes::non_bj_sql_condition("code");
+    let sig_row = db::fetch_one(
+        &state.db,
+        &format!(
+            "SELECT COUNT(*) AS n, COALESCE(MAX(date), '') AS d, \
+             COALESCE(SUM(amount), 0) AS a FROM {table} \
+             WHERE date BETWEEN ? AND ? AND {cond}"
+        ),
+        &[DbVal::text(&start), DbVal::text(&end)],
+    )
+    .await
+    .unwrap_or(None);
+    let sig = |k: &str| -> String {
+        sig_row
+            .as_ref()
+            .and_then(|r| r.get(k))
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default()
+    };
+    let key = format!(
+        "api:data/pool:{}:{start}:{end}:{}:{}:{}",
+        q.kind,
+        sig("n"),
+        sig("d"),
+        sig("a")
+    );
+    let etag = format!(
+        "\"{}\"",
+        &format!("{:x}", md5::compute(key.as_bytes()))[..16]
+    );
+    let not_modified = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').any(|p| p.trim() == etag || p.trim() == "*"))
+        .unwrap_or(false);
+    if not_modified {
+        return Ok(Response::builder()
+            .status(304)
+            .header(header::ETAG, etag)
+            .header(header::CACHE_CONTROL, "private, max-age=30")
+            .body(Body::empty())
+            .unwrap_or_else(|_| Response::new(Body::empty())));
+    }
+    let kind = q.kind.clone();
+    let bytes = state
+        .cache
+        .local_bytes(&key, 30, || async {
+            let rows = store::get_pool(&state.db, &kind, &start, &end).await?;
+            let v = json!({"code": 0, "message": "ok", "data": {"kind": kind, "rows": rows}});
+            let raw = serde_json::to_vec(&v).map_err(|e| AppError::Other(e.to_string()))?;
+            Ok(bytes::Bytes::from(raw))
+        })
+        .await?;
+    Ok(Response::builder()
+        .status(200)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ETAG, etag)
+        .header(header::CACHE_CONTROL, "private, max-age=30")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty())))
 }
 
 fn count_cache() -> &'static Mutex<Option<(Instant, i64, i64)>> {
@@ -1267,6 +1330,7 @@ async fn bj_purge_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
@@ -1540,6 +1604,109 @@ mod tests {
             "已有北交所清理任务在运行，请等待或沿用当前 task_id 轮询"
         );
         *bj_cell().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    #[tokio::test]
+    async fn data_pool_etag_304_cache_and_sql_bj_filter() {
+        let _g = BJ_HTTP_LOCK.lock().await;
+        let tmp = std::env::temp_dir().join(format!(
+            "oneday-pool-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        db::set_dialect(Dialect::Sqlite);
+        let cfg = Config::for_test(&tmp, format!("sqlite://{}/stock.db", tmp.display()));
+        let state = AppState::new(cfg).await.unwrap();
+        state.bootstrap_security().await;
+        let user_id = db::fetch_scalar_i64(
+            &state.db,
+            "SELECT id FROM users WHERE username = ?",
+            &[DbVal::text("admin@admin.com")],
+        )
+        .await
+        .unwrap()
+        .unwrap_or(1);
+        let token = crate::security::create_session(&state, user_id)
+            .await
+            .unwrap();
+        for (d, c, n) in [
+            ("20260101", "600000", "浦发"),
+            ("20260101", "830799", "北交所"),
+            ("20260102", "920001", "北交所2"),
+            ("20260102", "000001", "平安"),
+        ] {
+            db::execute(
+                &state.db,
+                "INSERT INTO limit_up_pool (date, code, name) VALUES (?, ?, ?)",
+                &[DbVal::text(d), DbVal::text(c), DbVal::text(n)],
+            )
+            .await
+            .unwrap();
+        }
+        let app = crate::app::build_app(state.clone());
+        let uri = "/api/data/pool?kind=limit_up&start=20260101&end=20260102";
+        let req = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let etag = resp
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("max-age=30"));
+        let (status, body) = read_json(resp).await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = body["data"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .all(|r| !matches!(r["code"].as_str(), Some(c) if crate::codes::is_bj_code(c))));
+        // 重复请求命中本地缓存仍返回相同 body/ETag
+        let req = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp2 = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp2.headers().get(header::ETAG).unwrap().to_str().unwrap(),
+            etag
+        );
+        let (status2, body2) = read_json(resp2).await;
+        assert_eq!(status2, StatusCode::OK);
+        assert_eq!(body2, body);
+        // If-None-Match -> 304 空 body
+        let req = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("If-None-Match", &etag)
+            .body(Body::empty())
+            .unwrap();
+        let resp3 = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp3.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            resp3.headers().get(header::ETAG).unwrap().to_str().unwrap(),
+            etag
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

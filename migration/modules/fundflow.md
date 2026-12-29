@@ -67,3 +67,6 @@ Rust 之前用 HashMap 导致并列行顺序随机（96 处差异）。修复后
 - `POST /api/ff/fetch` 场景对拍 0 差异（东财为空降级财联社：`source=cls, status=ok, count=451, industry=54, concept=397`）。
 - 实时资金流改走 `crate::proxy_pool::fetch_capital_flow`（源 `proxy_pool.fetch_capital_flow`），6h 刷新循环已接入调度器。
 - 校验文案对齐：`win/days/limit/code` 使用 Pydantic 文案（validation 场景 0 差异）。
+
+## 2026-12-29 性能优化
+- `sector_dates`（合并 em/cls 日期）进程内 30s JSON 缓存，`/api/ff/dates` 与板块查询共用。

@@ -1,7 +1,10 @@
 //! 复盘接口与复盘引擎（对齐 `app/routers/review.py`、`app/review/engine.py`）。
 use std::collections::{BTreeMap, HashMap};
 
+use axum::body::Body;
 use axum::extract::State;
+use axum::http::header;
+use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::Duration;
@@ -64,11 +67,36 @@ fn recent_window(dates: &[String], day_span: i64) -> (String, String) {
 
 /// 单日复盘总览（返回原 dict 结构）
 pub async fn daily_overview(state: &AppState, d: &str) -> Result<Value, AppError> {
-    let lu = store::get_pool(&state.db, "limit_up", d, d).await?;
-    let br = store::get_pool(&state.db, "break", d, d).await?;
-    let dt = store::get_pool(&state.db, "limit_down", d, d).await?;
+    let dates = store::trading_dates(&state.db).await?;
+    let prev = dates.iter().rfind(|x| x.as_str() < d).cloned();
+    let (lu_raw, prev_lu, br, dt, amt_map) = if let Some(p) = &prev {
+        let (lu, br, dt, am) = tokio::try_join!(
+            store::get_pool(&state.db, "limit_up", p, d),
+            store::get_pool(&state.db, "break", d, d),
+            store::get_pool(&state.db, "limit_down", d, d),
+            store::get_market_amount(&state.db, p, d)
+        )?;
+        let mut cur_lu = Vec::new();
+        let mut prev_rows = Vec::new();
+        for r in lu {
+            match r.get("date").and_then(Value::as_str) {
+                Some(dt) if dt == d => cur_lu.push(r),
+                Some(dt) if dt == p.as_str() => prev_rows.push(r),
+                _ => {}
+            }
+        }
+        (cur_lu, prev_rows, br, dt, am)
+    } else {
+        let (lu, br, dt, am) = tokio::try_join!(
+            store::get_pool(&state.db, "limit_up", d, d),
+            store::get_pool(&state.db, "break", d, d),
+            store::get_pool(&state.db, "limit_down", d, d),
+            store::get_market_amount(&state.db, d, d)
+        )?;
+        (lu, Vec::new(), br, dt, am)
+    };
 
-    let real_lu: Vec<Map<String, Value>> = lu.into_iter().filter(|x| !is_st(x)).collect();
+    let real_lu: Vec<Map<String, Value>> = lu_raw.into_iter().filter(|x| !is_st(x)).collect();
     let real_br: Vec<Map<String, Value>> = br.into_iter().filter(|x| !is_st(x)).collect();
     let real_dt: Vec<Map<String, Value>> = dt.into_iter().filter(|x| !is_st(x)).collect();
 
@@ -106,11 +134,8 @@ pub async fn daily_overview(state: &AppState, d: &str) -> Result<Value, AppError
         0.0
     };
 
-    let dates = store::trading_dates(&state.db).await?;
-    let prev = dates.iter().rfind(|x| x.as_str() < d).cloned();
     let mut promotion: Option<f64> = None;
-    if let Some(p) = &prev {
-        let prev_lu = store::get_pool(&state.db, "limit_up", p, p).await?;
+    if prev.is_some() {
         let prev_consec: Vec<Map<String, Value>> = prev_lu
             .into_iter()
             .filter(|x| !is_st(x) && x.get("consecutive").and_then(Value::as_i64).unwrap_or(0) >= 2)
@@ -133,13 +158,9 @@ pub async fn daily_overview(state: &AppState, d: &str) -> Result<Value, AppError
         }
     }
 
-    let amt_map = store::get_market_amount(&state.db, d, d).await?;
     let amt = amt_map.get(d).and_then(|r| fnum(r.get("total_amount")));
     let prev_amt = if let Some(p) = &prev {
-        store::get_market_amount(&state.db, p, p)
-            .await?
-            .get(p)
-            .and_then(|r| fnum(r.get("total_amount")))
+        amt_map.get(p).and_then(|r| fnum(r.get("total_amount")))
     } else {
         None
     };
@@ -352,18 +373,55 @@ struct SectorQ {
     end: String,
 }
 
-async fn dates(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
-    cached_ok(&state, "api:review", "dates", json!({}), 180, || async {
-        let dates = store::trading_dates(&state.db).await?;
-        Ok(json!({"dates": dates}))
-    })
+fn json_bytes_response(bytes: bytes::Bytes) -> Response {
+    Response::builder()
+        .status(200)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+async fn dates(State(state): State<AppState>) -> Result<Response, AppError> {
+    let sig = crate::db::fetch_one(
+        &state.db,
+        "SELECT COUNT(*) AS n, COALESCE(MAX(date), '') AS d FROM limit_up_pool",
+        &[],
+    )
     .await
+    .ok()
+    .flatten();
+    let n = sig
+        .as_ref()
+        .and_then(|r| r.get("n"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let md = sig
+        .as_ref()
+        .and_then(|r| r.get("d"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let key = format!("api:review/dates:{n}:{md}");
+    let bytes = state
+        .cache
+        .local_bytes(&key, 30, || async {
+            let env = state
+                .cache
+                .cached_result("api:review", "dates", json!({}), 180, || async {
+                    let dates = store::trading_dates(&state.db).await?;
+                    Ok(json!({"code": 0, "message": "ok", "data": {"dates": dates}}))
+                })
+                .await?;
+            let raw = serde_json::to_vec(&env).map_err(|e| AppError::Other(e.to_string()))?;
+            Ok(bytes::Bytes::from(raw))
+        })
+        .await?;
+    Ok(json_bytes_response(bytes))
 }
 
 async fn overview(
     State(state): State<AppState>,
     ApiQuery(q): ApiQuery<DateQ>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Response, AppError> {
     // 缓存 key 与源 @cached 的 kwargs 一致：用原始入参（缺省 ""），不是解析后的日期
     let raw_date = q.date.clone();
     let d = if q.date.is_empty() {
@@ -371,15 +429,53 @@ async fn overview(
     } else {
         q.date
     };
-    cached_ok(
-        &state,
-        "api:review",
-        "overview",
-        json!({"date": raw_date}),
-        300,
-        || async { daily_overview(&state, &d).await },
+    let sig = crate::db::fetch_one(
+        &state.db,
+        "SELECT (SELECT COUNT(*) FROM limit_up_pool) AS a, \
+         (SELECT COUNT(*) FROM break_pool) AS b, \
+         (SELECT COUNT(*) FROM limit_down_pool) AS c, \
+         (SELECT COUNT(*) FROM market_amount) AS d, \
+         (SELECT COALESCE(MAX(date), '') FROM limit_up_pool) AS e, \
+         (SELECT COALESCE(MAX(date), '') FROM market_amount) AS f",
+        &[],
     )
     .await
+    .ok()
+    .flatten();
+    let sig_text = sig
+        .as_ref()
+        .map(|r| {
+            r.values()
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(":")
+        })
+        .unwrap_or_default();
+    let key = format!("api:review/overview:{raw_date}:{sig_text}");
+    let bytes = state
+        .cache
+        .local_bytes(&key, 30, || async {
+            let env = state
+                .cache
+                .cached_result(
+                    "api:review",
+                    "overview",
+                    json!({"date": raw_date}),
+                    300,
+                    || async {
+                        let data = daily_overview(&state, &d).await?;
+                        Ok(json!({"code": 0, "message": "ok", "data": data}))
+                    },
+                )
+                .await?;
+            let raw = serde_json::to_vec(&env).map_err(|e| AppError::Other(e.to_string()))?;
+            Ok(bytes::Bytes::from(raw))
+        })
+        .await?;
+    Ok(json_bytes_response(bytes))
 }
 
 async fn emotion(

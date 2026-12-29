@@ -186,3 +186,7 @@
 - 现改用 `proxy.finance.qq.com/.../newfqkline/get`（可用 `TENCENT_KLINE_URL` 覆盖）：过滤 `[start,end]`，`turnover /= 100`、`amount *= 10000`，按最新行 `amount/(volume*close) >= 50` 判定手→股 ×100（旧 fqkline 无 amount 时按手 ×100）；与 Python 抓取一致。
 - 真实网络验证 `600519` 20261101~20261225：两端均 40 行，20261225 `open=1518.75 close=1531.49 volume=2068100 amount=3166580600 turnover=0.0017`。
 - 单测：`store::tx_fixture_tests::fetch_kline_tx_rows_newfqkline_maps_units_and_filters_range`。
+
+## 2026-12-29 性能优化（2026-12-29）
+- `/api/data/health`：8 表 MAX(date) 合并单 SQL；`stock_list` 统计（total/688/non_sh_sz）改 SQL 聚合并带北交所过滤；复用交易日判断/最新日期；结果进程内短 TTL 45s 缓存（`checked_at` 每次刷新），scheduler 开启时启动预热。
+- `/api/data/pool`：`store::get_pool` SQL 层过滤北交所；响应增加 `ETag` / `Cache-Control: private, max-age=30`，支持 `If-None-Match` 304；进程内 Bytes 缓存 30s；依赖全局 `CompressionLayer` 实测 gzip 生效。

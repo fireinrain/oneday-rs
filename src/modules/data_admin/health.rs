@@ -19,6 +19,8 @@ const DATE_TABLES: [&str; 8] = [
 
 /// 允许滞后的交易日数（停市日天然缺 1 天）。
 const MAX_LAG_DAYS: i64 = 3;
+/// 健康检查整体结果缓存秒数（checked_at 每次请求单独刷新）。
+const HEALTH_CACHE_TTL_SECS: u64 = 45;
 
 fn today() -> String {
     crate::time::today_ymd()
@@ -86,11 +88,24 @@ async fn year_stats(state: &AppState) -> Vec<YearStat> {
         .collect()
 }
 
-async fn max_date(state: &AppState, table: &str) -> Option<String> {
-    db::fetch_scalar_str(&state.db, &format!("SELECT MAX(date) FROM {table}"), &[])
-        .await
-        .ok()
-        .flatten()
+async fn latest_dates(state: &AppState) -> Vec<(&'static str, Option<String>)> {
+    let selects: Vec<String> = DATE_TABLES
+        .iter()
+        .map(|t| format!("(SELECT MAX(date) FROM {t}) AS {t}"))
+        .collect();
+    let sql = format!("SELECT {}", selects.join(", "));
+    let row = db::fetch_one(&state.db, &sql, &[]).await.unwrap_or(None);
+    DATE_TABLES
+        .iter()
+        .map(|t| {
+            let v = row
+                .as_ref()
+                .and_then(|r| r.get(*t))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            (*t, v)
+        })
+        .collect()
 }
 
 /// 净收益列的回填缺口（旧库升级后最容易忽略的静默故障）。
@@ -120,12 +135,18 @@ async fn pick_perf_cost_gap(state: &AppState) -> Value {
     })
 }
 
-/// 汇总数据新鲜度与覆盖度。
-pub async fn data_health(state: &AppState) -> Value {
-    let mut latest: Vec<(&'static str, Option<String>)> = Vec::new();
-    for t in DATE_TABLES {
-        latest.push((t, max_date(state, t).await));
-    }
+fn i64_of(row: Option<&crate::db::RowMap>, key: &str) -> i64 {
+    row.and_then(|r| r.get(key))
+        .and_then(|v| match v {
+            Value::Number(n) => n.as_i64(),
+            Value::String(s) => s.parse().ok(),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+async fn compute_data_health(state: &AppState) -> Value {
+    let latest = latest_dates(state).await;
     let today = today();
     let mut lag: Vec<(&'static str, Option<i64>)> = Vec::new();
     for (t, v) in &latest {
@@ -134,8 +155,12 @@ pub async fn data_health(state: &AppState) -> Value {
     let lag_of = |t: &str| lag.iter().find(|(k, _)| *k == t).and_then(|(_, v)| *v);
 
     // 最后一个「应有数据」的交易日
+    let today_trade = store::is_trading_day(&state.db, &today)
+        .await
+        .ok()
+        .flatten();
     let mut ref_ = today.clone();
-    if store::is_trading_day(&state.db, &ref_).await.ok().flatten() != Some(true) {
+    if today_trade != Some(true) {
         ref_ = store::prev_trading_day(&state.db, &ref_)
             .await
             .ok()
@@ -165,46 +190,35 @@ pub async fn data_health(state: &AppState) -> Value {
         .map(|y| y.to_string())
         .collect();
 
-    let stock_list = store::get_stock_list(&state.db).await.unwrap_or_default();
-    let total = stock_list.len();
-    let n688 = stock_list
-        .iter()
-        .filter(|r| {
-            r.get("code")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .starts_with("688")
-        })
-        .count();
-    let non_sh_sz = stock_list
-        .iter()
-        .filter(|r| {
-            !matches!(
-                r.get("market").and_then(Value::as_str),
-                Some("sh") | Some("sz")
-            )
-        })
-        .count();
+    // stock_list 统计走 SQL 聚合（不再拉 5000+ 行到内存过滤）。
+    let cond = crate::codes::non_bj_sql_condition("code");
+    let stock_row = db::fetch_one(
+        &state.db,
+        &format!(
+            "SELECT COUNT(*) AS total, \
+             COALESCE(SUM(CASE WHEN code LIKE '688%' THEN 1 ELSE 0 END), 0) AS n688, \
+             COALESCE(SUM(CASE WHEN market IS NULL OR market NOT IN ('sh','sz') THEN 1 ELSE 0 END), 0) AS non_sh_sz \
+             FROM stock_list WHERE {cond}"
+        ),
+        &[],
+    )
+    .await
+    .unwrap_or(None);
+    let total = i64_of(stock_row.as_ref(), "total");
+    let n688 = i64_of(stock_row.as_ref(), "n688");
+    let non_sh_sz = i64_of(stock_row.as_ref(), "non_sh_sz");
 
     let (dates, codes) = super::kline_counts(state).await.unwrap_or((0, 0));
-    let max_k = db::fetch_scalar_str(&state.db, "SELECT MAX(date) FROM daily_kline", &[])
-        .await
-        .ok()
-        .flatten();
-    let has_today = store::is_trading_day(&state.db, &today)
-        .await
-        .ok()
-        .flatten()
-        .is_some();
-    let is_today_trading = store::is_trading_day(&state.db, &today)
-        .await
-        .ok()
-        .flatten()
-        == Some(true);
-    let pool_latest = store::trading_dates(&state.db)
-        .await
-        .ok()
-        .and_then(|d| d.last().cloned());
+    let max_k = latest
+        .iter()
+        .find(|(t, _)| *t == "daily_kline")
+        .and_then(|(_, v)| v.clone());
+    let has_today = today_trade.is_some();
+    let is_today_trading = today_trade == Some(true);
+    let pool_latest = latest
+        .iter()
+        .find(|(t, _)| *t == "limit_up_pool")
+        .and_then(|(_, v)| v.clone());
 
     // 源 `pick_perf` 字段 = `{**pending_health(), **pick_perf_cost_gap()}`
     let mut pp = crate::modules::strategy::pick_perf::pending_health(state)
@@ -239,6 +253,26 @@ pub async fn data_health(state: &AppState) -> Value {
         "stock_list": {"total": total, "688": n688, "non_sh_sz": non_sh_sz},
         "pick_perf": pp,
     })
+}
+
+/// 汇总数据新鲜度与覆盖度（静态结果缓存 45s，checked_at 每次刷新）。
+pub async fn data_health(state: &AppState) -> Value {
+    let mut h = state
+        .cache
+        .local_json("health:data_health", HEALTH_CACHE_TTL_SECS, || async {
+            Ok(compute_data_health(state).await)
+        })
+        .await
+        .unwrap_or_else(|_| json!({}));
+    if let Value::Object(m) = &mut h {
+        m.insert(
+            "checked_at".into(),
+            Value::String(
+                crate::time::now_cn().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+            ),
+        );
+    }
+    h
 }
 
 /// 跑一次健康检查并记日志（日更收尾调用）。

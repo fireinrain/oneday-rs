@@ -52,3 +52,7 @@
 ## 差异 / 待确认
 - 源中 `ensure_fitted_snapshots`/`fill_fitted_if_empty` 是未被调用的兜底工具，未迁移。
 - 外部行情源的瞬时数据（实时/分时）在两次请求间可能变化；上游错误文案已按 Q-014 统一。
+
+## 2026-12-29 性能优化
+- 股票名称缓存改为 `Arc<HashMap>`，调用方不再克隆全量 5230 只名称；前一时段快照一次 `range(..., None)` 查询后按 source 分组，避免每 source 额外 SQL 与 RowMap clone。
+- `store` 读路径 SQL 层过滤北交所；`/api/hot-rank/snapshots` 与 `/api/hot-rank/history` 按数据签名进程内缓存响应 Bytes（5s/10s）；`build_live` 共享优化后的 helper。
