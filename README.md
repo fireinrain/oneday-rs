@@ -202,19 +202,15 @@ docker compose -f docker-compose-prod.yml up -d   # 生产：使用已发布镜�
 
 `.github/workflows/release.yml` 在推送 `v*` tag 时：
 
-1. `build` 矩阵：先 `npm ci && npm run build:only` 生成前端 dist，再由 `taiki-e/upload-rust-binary-action` 编译并上传多平台二进制（自动打包前端）：
-   - `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`（Alpine/musl 可直接运行）
-   - `x86_64-apple-darwin`、`aarch64-apple-darwin`
-   - `x86_64-pc-windows-msvc`
-   - 产物附带 `config.toml`、`README.md` 与 `sha256` 校验文件，发布到对应 GitHub Release。
-2. `docker`：使用 QEMU + Buildx 构建 **`linux/amd64` + `linux/arm64`** 多架构 Alpine 镜像（内置 Redis + Nginx）并推送到 `ghcr.io/fireinrain/oneday-rs`，tag 为版本号、`major.minor` 与 `latest`。
-3. CI 的 `docker` job 会构建镜像并做容器冒烟：默认内嵌前端 `/api/health` 200 + `/` HTML，以及 `WEB_ENABLED=false` 纯 API 模式 `/` 404 JSON / `/api/health` 200。
+1. 使用 Buildx 构建 **`linux/amd64`** 的 Alpine 镜像（内置 Redis + Nginx，构建时内嵌前端），推送到 `ghcr.io/fireinrain/oneday-rs`。
+2. 镜像 tag 为版本号、`major.minor` 与 `latest`。
+3. 不再打包/上传多平台二进制，也不再创建额外的 GitHub Release 产物。
 
 发布示例：
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 ## 测试与检查
