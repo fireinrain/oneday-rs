@@ -165,6 +165,7 @@ pub async fn ensure_signal_klines(
             &state.http,
             &state.db,
             state.ths.as_ref(),
+            Some(&state.config.tdx),
             &code,
             start,
             end_d,
@@ -218,8 +219,16 @@ pub async fn ensure_code_klines(
     let results: Vec<()> = futures::stream::iter(todo.into_iter().map(|code| {
         let st = state.clone();
         async move {
-            if let Err(e) =
-                store::ensure_kline_tx(&st.http, &st.db, st.ths.as_ref(), &code, start, end).await
+            if let Err(e) = store::ensure_kline_tx(
+                &st.http,
+                &st.db,
+                st.ths.as_ref(),
+                Some(&st.config.tdx),
+                &code,
+                start,
+                end,
+            )
+            .await
             {
                 tracing::debug!(
                     "kline fetch fail {code}: {}",

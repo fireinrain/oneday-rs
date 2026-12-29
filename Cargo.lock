@@ -1573,6 +1573,7 @@ dependencies = [
  "redis",
  "regex",
  "reqwest 0.12.28",
+ "rustdx-complete",
  "serde",
  "serde_json",
  "sha2",
@@ -2086,6 +2087,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustdx-complete"
+version = "1.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5e3d10ea5c7e29109e12782ad5f16a3cbd909bb5a18e076c8f8f53e31df69ed"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "log",
+ "miniz_oxide",
+ "serde",
+ "thiserror",
+ "trade_date_a",
 ]
 
 [[package]]
@@ -2970,6 +2986,15 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "trade_date_a"
+version = "2026.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c63ee3c294b45eed1ae0b042e798434656372483b7be1452f7052dc3fe9bdab2"
+dependencies = [
+ "chrono",
 ]
 
 [[package]]

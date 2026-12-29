@@ -109,7 +109,7 @@
 ## 数据源差异 / 待确认
 
 - **外部日线补抓（Q-002）**：Python 使用 akshare 腾讯历史行情 + fqkline 兜底 + 同花顺 thsdk 第三源；
-  Rust 无 akshare，统一复用 `crate::store::ensure_kline_tx`（腾讯 fqkline，空/失败时用 Fuyao `prices/historical` 第三源兜底，
+  Rust 无 akshare，统一复用 `crate::store::ensure_kline_tx`（腾讯 fqkline，空/失败时依次用 Fuyao `prices/historical`、通达信 `rustdx-complete` 备用源兜底，
   `web.ifzq.gtimg.cn/appstock/app/fqkline/get`）。差异：
   - fqkline 只返回 date/open/close/high/low/volume，落库行 `turnover/amount` 为 NULL；
     Python 主源会带 turnover/amount。对需要成交额/换手的策略（zhaban 的 VWAP、trend_resonance 的

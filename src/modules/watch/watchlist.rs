@@ -1035,6 +1035,7 @@ async fn range_data(
             &state.http,
             &state.db,
             state.ths.as_ref(),
+            Some(&state.config.tdx),
             code,
             start,
             end,

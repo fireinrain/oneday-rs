@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use crate::tdx::TdxConfig;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub base_dir: PathBuf,
@@ -22,6 +24,8 @@ pub struct Config {
     pub fetch_retry_max: i64,
     pub fetch_retry: i64,
     pub fetch_timeout: u64,
+    /// 通达信日K备用源配置（rustdx-complete）
+    pub tdx: TdxConfig,
 
     pub ff_fetch_budget: f64,
     pub ff_breaker_fails: i64,
@@ -250,6 +254,18 @@ impl Config {
                 .or_else(|| Self::get_i64(&raw, section, key))
                 .unwrap_or(default)
         };
+        let tdx_enabled = env_str("TDX_ENABLED")
+            .or_else(|| Self::get_str(&raw, "tdx", "enabled"))
+            .map(|v| parse_bool_setting(&v))
+            .unwrap_or(true);
+        let tdx = TdxConfig {
+            enabled: tdx_enabled,
+            timeout_sec: env_i64_or("TDX_TIMEOUT_SEC", "tdx", "timeout_sec", 5).clamp(1, 60) as u64,
+            auto_reconnect: env_i64_or("TDX_AUTO_RECONNECT", "tdx", "auto_reconnect", 2)
+                .clamp(0, 10) as usize,
+            retry_delay_ms: env_i64_or("TDX_RETRY_DELAY_MS", "tdx", "retry_delay_ms", 0)
+                .clamp(0, 5000) as u64,
+        };
         let tasks_workers = env_i64_or("TASKS_WORKERS", "tasks", "workers", 4).max(1) as usize;
         let tasks_queue_size =
             env_i64_or("TASKS_QUEUE_SIZE", "tasks", "queue_size", 64).max(1) as usize;
@@ -309,6 +325,7 @@ impl Config {
             fetch_retry_max,
             fetch_retry,
             fetch_timeout,
+            tdx,
             ff_fetch_budget,
             ff_breaker_fails,
             ff_breaker_cooldown,
@@ -369,6 +386,10 @@ impl Config {
             fetch_retry_max: 2,
             fetch_retry: 1,
             fetch_timeout: 5,
+            tdx: TdxConfig {
+                enabled: false,
+                ..Default::default()
+            },
             ff_fetch_budget: 30.0,
             ff_breaker_fails: 3,
             ff_breaker_cooldown: 60.0,
@@ -516,6 +537,9 @@ pub fn redacted_summary(cfg: &Config) -> serde_json::Value {
         "bind": cfg.bind,
         "fetch_retry": cfg.fetch_retry,
         "fetch_timeout": cfg.fetch_timeout,
+        "tdx_enabled": cfg.tdx.enabled,
+        "tdx_timeout_sec": cfg.tdx.timeout_sec,
+        "tdx_auto_reconnect": cfg.tdx.auto_reconnect,
         "log_console": cfg.log_console,
         "log_file": cfg.log_file,
         "log_dir": cfg.log_dir.display().to_string(),

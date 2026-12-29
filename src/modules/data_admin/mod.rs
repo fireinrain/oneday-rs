@@ -1078,6 +1078,7 @@ async fn kline_worker(state: AppState, job_id: String, start: String, end: Strin
                 &state.http,
                 &state.db,
                 state.ths.as_ref(),
+                Some(&state.config.tdx),
                 code,
                 sd,
                 ed,

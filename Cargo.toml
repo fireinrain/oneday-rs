@@ -38,6 +38,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tyme4rs = "1.5.3"
 hithink-finance-rs = "0.1.1"
 wencai-rs = "0.1.2"
+rustdx-complete = "1.17.0"
 file-rotate = "0.9.0"
 
 [profile.release]

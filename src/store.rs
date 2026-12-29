@@ -729,41 +729,19 @@ fn tx_market_key(code: &str) -> String {
     format!("{prefix}{code}")
 }
 
-pub async fn ensure_kline_tx(
+#[allow(clippy::too_many_arguments)]
+async fn fetch_kline_chain(
     http: &reqwest::Client,
-    pool: &AnyPool,
     ths: Option<&hithink_finance_rs::AsyncClient>,
-    code: &str,
-    start: chrono::NaiveDate,
-    end: chrono::NaiveDate,
-) -> AppResult<usize> {
-    ensure_kline_impl(http, pool, ths, code, start, end, None).await
-}
-
-#[cfg(test)]
-pub(crate) async fn ensure_kline_with_tx_url(
-    http: &reqwest::Client,
-    pool: &AnyPool,
-    ths: Option<&hithink_finance_rs::AsyncClient>,
-    code: &str,
-    start: chrono::NaiveDate,
-    end: chrono::NaiveDate,
-    tx_url: &str,
-) -> AppResult<usize> {
-    ensure_kline_impl(http, pool, ths, code, start, end, Some(tx_url)).await
-}
-
-async fn ensure_kline_impl(
-    http: &reqwest::Client,
-    pool: &AnyPool,
-    ths: Option<&hithink_finance_rs::AsyncClient>,
+    tdx_cfg: Option<&crate::tdx::TdxConfig>,
     code: &str,
     start: chrono::NaiveDate,
     end: chrono::NaiveDate,
     tx_url_override: Option<&str>,
-) -> AppResult<usize> {
+    tdx_override: Option<Vec<RowMap>>,
+) -> AppResult<(Vec<RowMap>, &'static str)> {
     if crate::codes::is_bj_code(code) {
-        return Ok(0);
+        return Ok((Vec::new(), "none"));
     }
     let tx_result = match tx_url_override {
         Some(url) => {
@@ -779,13 +757,13 @@ async fn ensure_kline_impl(
             Vec::new()
         }
     };
-    let mut used_hithink = false;
+    let mut source = "tencent";
     if rows.is_empty() {
         if let Some(client) = ths {
             match crate::thsdsource::fetch_klines(client, code, start, end).await {
                 Ok(got) if !got.is_empty() => {
                     rows = got;
-                    used_hithink = true;
+                    source = "hithink";
                     tracing::info!(
                         "kline 切换同花顺 Fuyao {code} {}~{}：{} 行",
                         start.format("%Y%m%d"),
@@ -806,15 +784,115 @@ async fn ensure_kline_impl(
         }
     }
     if rows.is_empty() {
+        let tdx_result: Result<Vec<RowMap>, String> = if let Some(ov) = tdx_override {
+            Ok(ov)
+        } else if let Some(cfg) = tdx_cfg.filter(|c| c.enabled) {
+            crate::tdx::fetch_kline_tdx(cfg, code, start, end).await
+        } else {
+            Ok(Vec::new())
+        };
+        match tdx_result {
+            Ok(got) if !got.is_empty() => {
+                rows = got;
+                source = "rustdx";
+                tracing::info!(
+                    "kline 切换通达信 rustdx-complete {code} {}~{}：{} 行",
+                    start.format("%Y%m%d"),
+                    end.format("%Y%m%d"),
+                    rows.len()
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let msg: String = e.chars().take(160).collect();
+                tracing::warn!(
+                    "kline 通达信 rustdx-complete 兜底失败 {code} {}~{}：{msg}",
+                    start.format("%Y%m%d"),
+                    end.format("%Y%m%d")
+                );
+            }
+        }
+    }
+    if rows.is_empty() {
         if let Some(e) = tx_err {
             return Err(e);
         }
     }
+    Ok((rows, source))
+}
+
+/// 按源链抓取日 K（不落库）：腾讯 fqkline → 同花顺 Fuyao → 通达信 rustdx-complete。
+/// 供自动价格迁移等只需要行数据的路径复用；语义与 `ensure_kline_tx` 一致。
+pub async fn fetch_kline_fallback_rows(
+    http: &reqwest::Client,
+    ths: Option<&hithink_finance_rs::AsyncClient>,
+    tdx_cfg: Option<&crate::tdx::TdxConfig>,
+    code: &str,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+) -> AppResult<Vec<RowMap>> {
+    let (rows, _source) =
+        fetch_kline_chain(http, ths, tdx_cfg, code, start, end, None, None).await?;
+    Ok(rows)
+}
+
+pub async fn ensure_kline_tx(
+    http: &reqwest::Client,
+    pool: &AnyPool,
+    ths: Option<&hithink_finance_rs::AsyncClient>,
+    tdx: Option<&crate::tdx::TdxConfig>,
+    code: &str,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+) -> AppResult<usize> {
+    ensure_kline_impl(http, pool, ths, tdx, code, start, end, None, None).await
+}
+
+#[cfg(test)]
+pub(crate) async fn ensure_kline_with_tx_url(
+    http: &reqwest::Client,
+    pool: &AnyPool,
+    ths: Option<&hithink_finance_rs::AsyncClient>,
+    code: &str,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+    tx_url: &str,
+) -> AppResult<usize> {
+    ensure_kline_impl(http, pool, ths, None, code, start, end, Some(tx_url), None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ensure_kline_impl(
+    http: &reqwest::Client,
+    pool: &AnyPool,
+    ths: Option<&hithink_finance_rs::AsyncClient>,
+    tdx: Option<&crate::tdx::TdxConfig>,
+    code: &str,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+    tx_url_override: Option<&str>,
+    tdx_override: Option<Vec<RowMap>>,
+) -> AppResult<usize> {
+    let (rows, source) = fetch_kline_chain(
+        http,
+        ths,
+        tdx,
+        code,
+        start,
+        end,
+        tx_url_override,
+        tdx_override,
+    )
+    .await?;
     let n = rows.len();
     if n > 0 {
         save_daily_kline(pool, &rows).await?;
-        if used_hithink {
-            tracing::info!("kline Fuyao 命中 {code} {}~{}：{n} 行", start, end);
+        if source != "tencent" {
+            tracing::info!(
+                "kline {source} 命中 {code} {}~{}：{n} 行",
+                start.format("%Y%m%d"),
+                end.format("%Y%m%d")
+            );
         }
     }
     let today = crate::time::now_cn().format("%Y%m%d").to_string();
@@ -1401,6 +1479,80 @@ mod tx_fixture_tests {
         );
         assert_eq!(rows[0].get("close").and_then(Value::as_f64), Some(10.5));
         assert_eq!(rows[1].get("high").and_then(Value::as_f64), Some(10.9));
+        server.abort();
+    }
+    #[tokio::test]
+    async fn fetch_kline_chain_uses_rustdx_fallback_and_preserves_tx_error() {
+        use axum::http::StatusCode;
+        use axum::{routing::get, Json, Router};
+        let app = Router::new()
+            .route("/empty", get(|| async { Json(json!({"data": {}})) }))
+            .route(
+                "/fail",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let end = chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+        let override_rows = vec![crate::tdx::map_kline_row(
+            "600000", 20261228, 10.0, 10.5, 10.6, 9.9, 1234.5, 5678901.0,
+        )
+        .unwrap()];
+        // 腾讯空响应 → 注入的 rustdx 行兜底（不访问网络）
+        let (rows, source) = fetch_kline_chain(
+            &http,
+            None,
+            None,
+            "600000",
+            start,
+            end,
+            Some(&format!("http://{addr}/empty")),
+            Some(override_rows),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source, "rustdx");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["date"], "20261228");
+        assert_eq!(rows[0]["volume"], 123450.0);
+        assert_eq!(rows[0]["amount"], 5678901.0);
+
+        // 腾讯 HTTP 失败且无任何备用源 → 保留原 tx 错误；禁用 tdx 不应误触 TCP
+        let disabled = crate::tdx::TdxConfig::default().with_enabled(false);
+        let err = fetch_kline_chain(
+            &http,
+            None,
+            Some(&disabled),
+            "600000",
+            start,
+            end,
+            Some(&format!("http://{addr}/fail")),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(!err.message().is_empty(), "{}", err.message());
+
+        // 腾讯空响应、无备用源 → 空结果不误报错
+        let (rows, source) = fetch_kline_chain(
+            &http,
+            None,
+            Some(&disabled),
+            "600000",
+            start,
+            end,
+            Some(&format!("http://{addr}/empty")),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(rows.is_empty());
+        assert_eq!(source, "tencent");
         server.abort();
     }
 }

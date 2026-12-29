@@ -26,6 +26,7 @@ src/
   db.rs store.rs                多方言数据库访问层（SQLite/MySQL/PostgreSQL）与共享数据访问函数
   codes.rs                      北交所（4/8/92、.BJ）排除与代码归一化工具
   thsdsource.rs                 同花顺开放数据 Fuyao 适配（hithink-finance-rs：历史涨跌停池/人气榜/日K兜底/异动）
+  tdx.rs                        通达信日K备用源（rustdx-complete TCP，失败降级链最后一层）
   cache.rs tasks.rs security.rs Redis 缓存、后台任务池、认证与权限
   logging.rs                     tracing 日志初始化（console + 文件按大小轮转）
   extract.rs error.rs response.rs time.rs
@@ -96,6 +97,7 @@ WEB_ENABLED=false cargo run --release
 | `TASKS_WORKERS` / `TASKS_QUEUE_SIZE` / `TASKS_TIMEOUT_SEC` / `TASKS_SHUTDOWN_GRACE_SEC` / `TASKS_RESULT_TTL_SEC` / `TASKS_MAX_RETAINED` | 后台任务池参数（覆盖 `[tasks]`） | 4 / 64 / 7200 / 5 / 7200 / 1000 |
 | `WENCAI_COOKIE` / `WENCAI_PROXY_URL` / `WENCAI_TIMEOUT_SEC` / `WENCAI_MIN_INTERVAL_MS` / `WENCAI_MAX_RETRIES` | 问财上游配置（`wencai-rs 0.1.2`，覆盖 `[wencai]`，Cookie 属敏感凭证请勿提交） | 空 / 空 / 25 / 500 / 1 |
 | `WENCAI_BASE_URL` | 问财网关/本地 mock 地址（默认 `https://www.iwencai.com`；HTTP 仅测试/内网） | `https://www.iwencai.com` |
+| `TDX_ENABLED` / `TDX_TIMEOUT_SEC` / `TDX_AUTO_RECONNECT` / `TDX_RETRY_DELAY_MS` | 通达信日 K 备用源（`rustdx-complete` TCP）开关/单次连接超时(秒)/断线重连次数/重连间隔(ms)，覆盖 `[tdx]` | `true` / `5` / `2` / `0` |
 | `RUST_LOG` | 日志级别过滤（控制台与文件共用；默认 `info,tower_http=warn,sqlx=warn`） | `info,tower_http=warn,sqlx=warn` |
 | `LOG_CONSOLE` / `LOG_FILE` | 是否输出到 stdout / 文件（覆盖 `[logging].console/file`） | `true` / `true` |
 | `LOG_DIR` | 日志目录（相对数据目录解析；默认 `<data_dir>/logs`，容器内持久化到 `/app/data/logs`） | `<data_dir>/logs` |
@@ -232,7 +234,16 @@ cargo clippy --all-targets
 
 - 在 [Fuyao 控制台](https://fuyao.aicubes.cn/admin/) 申请 API Key，通过环境变量 `HITHINK_FINANCE_API_KEY`（兼容 `FUYAO_API_KEY`）或 `config.toml` 的 `[ths] api_key` 配置；`HITHINK_FINANCE_BASE_URL` / `[ths] base_url` 可覆盖服务地址。
 - 未配置 Key 时不启用该源：历史池兜底返回 `{status:"unavailable",source:"thsdk"}`，`/api/live/ths/*` 返回 503「同花顺数据源不可用」，与原降级路径一致。
-- 已覆盖：历史涨停/炸板/跌停池回补（按交易日分页遍历 Fuyao 三池）、个股人气榜（24h 热股榜，过滤北交所）、日 K 第三兜底源（`adjust=none`）、盘口异动路由（由 Fuyao 个股异动解读字段适配）。Fuyao 公开 API 无股票行业映射接口，行业字段仍由持久缓存 + 东财 `f100` 补齐；真实 Key 在线接口验收已通过（三池/历史K/人气榜/异动实际响应），字段语义差异与人工确认项记录在 `migration/NEEDS_CONFIRMATION.md` Q-002。
+- 已覆盖：历史涨停/炸板/跌停池回补（按交易日分页遍历 Fuyao 三池）、个股人气榜（24h 热股榜，过滤北交所）、日 K 兜底源（`adjust=none`，腾讯之后、通达信之前）、盘口异动路由（由 Fuyao 个股异动解读字段适配）。Fuyao 公开 API 无股票行业映射接口，行业字段仍由持久缓存 + 东财 `f100` 补齐；真实 Key 在线接口验收已通过（三池/历史K/人气榜/异动实际响应），字段语义差异与人工确认项记录在 `migration/NEEDS_CONFIRMATION.md` Q-002。
+
+## 通达信 rustdx-complete 日 K 备用源
+
+日 K 补抓最终兜底链：**腾讯 fqkline 主源 → 同花顺 Fuyao（配置 API Key 时）→ 通达信 `rustdx-complete` TCP 备用源**。
+
+- 依赖 [`rustdx-complete 1.17.0`](https://crates.io/crates/rustdx-complete)（MIT，通达信行情协议，无需 API Key）。
+- 配置 `[tdx]`：`enabled`（默认 true）、`timeout_sec`（默认 5）、`auto_reconnect`（默认 2）、`retry_delay_ms`（默认 0）；环境变量 `TDX_ENABLED` / `TDX_TIMEOUT_SEC` / `TDX_AUTO_RECONNECT` / `TDX_RETRY_DELAY_MS` 覆盖。
+- 映射规则：通达信日线为不复权原始价；`vol` 单位为手，落库时 ×100 转为股（与 `daily_kline.volume` 口径一致）；`amount` 取元；过滤盘前 `vol==0` 占位行与非法/NaN 值；不覆盖北交所（直接返回空，由主链处理）。同步 TCP 调用放在 `tokio::task::spawn_blocking` 中并设置整体超时，失败只记 warn 并降级，不影响主请求；腾讯与所有备用源都失败时保留腾讯原始错误语义。
+- 真实网络验证（2026-12-29）：`600000` 20261218~20261229 返回 8 根日 K，最后一天 `close=11.44 volume=79706400 amount=897613696`。
 
 ## 迁移文档
 

@@ -178,7 +178,16 @@ pub async fn backfill_year(
             failed += 1;
             continue;
         };
-        match store::ensure_kline_tx(&state.http, &state.db, state.ths.as_ref(), code, sd, ed).await
+        match store::ensure_kline_tx(
+            &state.http,
+            &state.db,
+            state.ths.as_ref(),
+            Some(&state.config.tdx),
+            code,
+            sd,
+            ed,
+        )
+        .await
         {
             Ok(n) => fetched += n,
             Err(e) => {

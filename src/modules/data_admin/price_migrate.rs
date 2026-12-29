@@ -396,7 +396,16 @@ async fn migrate_daily_code(state: &AppState, code: &str) -> (bool, String, usiz
             (Some(a), Some(b)) => (a, b),
             _ => continue,
         };
-        let got = match crate::store::fetch_kline_tx_rows(&state.http, code, s, e).await {
+        let got = match crate::store::fetch_kline_fallback_rows(
+            &state.http,
+            state.ths.as_ref(),
+            Some(&state.config.tdx),
+            code,
+            s,
+            e,
+        )
+        .await
+        {
             Ok(r) => r,
             Err(err) => {
                 return (

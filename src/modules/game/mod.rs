@@ -199,6 +199,7 @@ async fn pick_daily(state: &AppState) -> AppResult<(String, String, Vec<RowMap>)
             &state.http,
             &state.db,
             state.ths.as_ref(),
+            Some(&state.config.tdx),
             &code,
             start,
             end,

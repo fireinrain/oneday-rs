@@ -55,6 +55,18 @@ ff_breaker_fails = 3
 # 熔断冷却秒数，冷却期满允许一次半开探测
 ff_breaker_cooldown = 300
 
+[tdx]
+# 通达信日 K 备用数据源（rustdx-complete，TCP 直连通达信行情服务器）
+# 日 K 抓取兜底链：腾讯 fqkline -> 同花顺 Fuyao（配置 API Key 时）-> 通达信备用源
+# 可用环境变量 TDX_ENABLED / TDX_TIMEOUT_SEC / TDX_AUTO_RECONNECT / TDX_RETRY_DELAY_MS 覆盖
+enabled = true
+# 单次连接/读写超时（秒，1~60）
+timeout_sec = 5
+# 断线自动重连重发次数（0~10）
+auto_reconnect = 2
+# 重试间隔（毫秒，0~5000）
+retry_delay_ms = 0
+
 [admin]
 # 管理员账号：游客模式下访问「选股 / 选股回测 / 数据管理」需登录（邮箱不区分大小写）
 # 提交在公开仓库的为占位值，生产可用环境变量 ADMIN_EMAIL / ADMIN_PASSWORD 覆盖

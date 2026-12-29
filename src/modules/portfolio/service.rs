@@ -253,6 +253,7 @@ pub async fn kline(state: &AppState, code: &str) -> Vec<RowMap> {
         &state.http,
         &state.db,
         state.ths.as_ref(),
+        Some(&state.config.tdx),
         code,
         end - chrono::Duration::days(400),
         end,
@@ -376,8 +377,16 @@ pub async fn close_on(state: &AppState, code: &str, date: &str) -> Option<f64> {
         .unwrap_or_default();
     if rows.is_empty() {
         let d = crate::time::parse_ymd(date).unwrap_or_else(|| crate::time::now_cn().date_naive());
-        let _ =
-            store::ensure_kline_tx(&state.http, &state.db, state.ths.as_ref(), code, d, d).await;
+        let _ = store::ensure_kline_tx(
+            &state.http,
+            &state.db,
+            state.ths.as_ref(),
+            Some(&state.config.tdx),
+            code,
+            d,
+            d,
+        )
+        .await;
         rows = store::get_kline(&state.db, code, date, date)
             .await
             .unwrap_or_default();

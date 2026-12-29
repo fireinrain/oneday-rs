@@ -840,8 +840,16 @@ async fn refresh_klines(
                     else {
                         return (code, false);
                     };
-                    match store::ensure_kline_tx(&st.http, &st.db, st.ths.as_ref(), &code, sd, ed)
-                        .await
+                    match store::ensure_kline_tx(
+                        &st.http,
+                        &st.db,
+                        st.ths.as_ref(),
+                        Some(&st.config.tdx),
+                        &code,
+                        sd,
+                        ed,
+                    )
+                    .await
                     {
                         Ok(_) => (code, true),
                         Err(err) => {

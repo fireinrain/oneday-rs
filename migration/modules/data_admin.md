@@ -172,3 +172,11 @@
 - 强制腾讯 fqkline 失败后 `store::ensure_kline_tx` 走 Fuyao 兜底：真实落库 8 行、最新 20261229 close=11.2、amount 写入成功。
 - 三池真实响应（date_ms=20261228）：limit_up total=53/pages=3、limit_break total=16/pages=1、limit_down total=59/pages=3；真实字段映射修正：涨停 `open_times→break_count`、炸板 `first_seal_time→first_seal`。
 - `ensure_history(state,"20261228")` 真实回补成功：up=53/br=16/dn=59，写入 `fetch:ths_backfill` 标记，二次调用返回 cached 不再请求。
+
+
+## 2026-12-29 通达信 rustdx-complete 日K备用源
+- 日K补抓源链：腾讯 fqkline 主源 → 同花顺 Fuyao（若配置 API Key）→ 通达信 `rustdx-complete 1.17.0` 备用源。
+- 新增 `src/tdx.rs`：TCP 阻塞调用放入 `spawn_blocking` + 外层超时；`[tdx]` / `TDX_*` 配置；`vol` 手→股（×100）、过滤盘前 `vol==0` 占位；北交所与非 6 位代码快速拒绝；失败只 warn 不覆盖主链原始错误。
+- 价格迁移 `price_migrate.rs` 按年抓取同样使用 `store::fetch_kline_fallback_rows`（含备用链）。
+- 真实网络验证：`600000` 20261218~20261229 返回 8 根日K（最新 close=11.44, volume=79706400, amount=897613696）。
+- 单测：`tdx::tests` 4 项（市场映射/手转股与占位过滤/配置默认/禁用与非法代码不联网），`store::fetch_kline_chain_uses_rustdx_fallback_and_preserves_tx_error`（腾讯空→注入 rustdx 行兜底、腾讯失败且禁用 tdx 保留原错误、空结果不误报）。
