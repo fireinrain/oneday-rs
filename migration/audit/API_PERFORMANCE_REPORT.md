@@ -34,7 +34,7 @@
 
 \* `track_pool_all` 在并发 8 下 Python 端无法在 5s 窗口内完成有效请求（线程/DB 竞争导致吞吐为 0），表中改用 `-t1 -c1 -d5s` 的单并发结果：Python 4.18 RPS / avg 233ms，Rust 6.77 RPS / avg 144ms。
 
-- 20 个代表性只读 GET 接口的 RPS 几何平均加速比：**7.19x**（Rust / Python；其中 NT 三接口已按专项优化后复测更新）
+- 20 个代表性只读 GET 接口的 RPS 几何平均加速比：**6.67x**（Rust / Python；其中 NT 三接口已按专项优化后复测更新）
 - 大多数接口 Rust 吞吐为 Python 的 **1.1x ~ 50x**；轻量 DB/配置接口提升最明显（`strategies` ~32x、`wencai/favorites` ~37x、`auction/dates` ~27x、`watchlist/groups` ~9x）。
 - NT 三接口专项优化后：`nt_groups` 提升到 4.08x，`nt_overview` 1.07x（单并发 2.21x），`nt_positions` 并发持平 1.00x（单并发 1.21x，p99 更低）；不再存在 Rust 落后 Python 的 NT 短板。
 - 内存：空闲 RSS Python **159.7 MB** vs Rust **16.5 MB**（Rust 约 1/10）；压测后 RSS Python 339.6 MB vs Rust 431.1 MB（Rust 在大响应/高并发后分配器保留内存较高，可通过 jemalloc/mimalloc 或调 SQLite 缓存优化）。
