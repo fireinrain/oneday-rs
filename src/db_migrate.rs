@@ -951,6 +951,8 @@ pub async fn run_cli(args: &[String]) -> i32 {
         eprintln!("迁移失败: 必须提供 --from 与 --to");
         return 1;
     };
+    let log_config = crate::config::Config::load();
+    crate::logging::init(&log_config);
     let mut last_table = String::new();
     let mut last_print: i64 = 0;
     let result = migrate_database(

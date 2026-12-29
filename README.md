@@ -13,6 +13,7 @@ A 股复盘与选股回测系统，由原 Python FastAPI 项目（`fight-for-sto
 - **缓存**：Redis（`redis` crate，保留原 `api/cache.py` key/TTL/single-flight/前缀失效/降级协议；Redis 不可用时自动降级直查）
 - **HTTP 客户端**：reqwest（上游东财/腾讯/新浪/同花顺/财联社/CoinLore 等抓取）
 - **前端**：Vue 3 + Vite + TypeScript（`web/vite-app`，构建产物在编译期由 `build.rs` 打包进 Rust 二进制，由 `src/web.rs` 提供静态资源与 SPA fallback，运行时不再依赖磁盘 dist；通过 `[web].enabled` / `WEB_ENABLED` 可在运行时切换「内嵌前端」或「纯 API 模式」，打包始终内嵌前端）
+- **日志**：`tracing` + `tracing-subscriber` 控制台/文件双路输出；文件使用 `file-rotate` 按大小轮转（默认单文件 2 MiB、总数 3 = 1 活跃 + 2 归档）
 - **配置**：`config.toml` + 环境变量覆盖（`config.rs`）
 
 ## 目录结构
@@ -26,6 +27,7 @@ src/
   codes.rs                      北交所（4/8/92、.BJ）排除与代码归一化工具
   thsdsource.rs                 同花顺开放数据 Fuyao 适配（hithink-finance-rs：历史涨跌停池/人气榜/日K兜底/异动）
   cache.rs tasks.rs security.rs Redis 缓存、后台任务池、认证与权限
+  logging.rs                     tracing 日志初始化（console + 文件按大小轮转）
   extract.rs error.rs response.rs time.rs
   nginx.conf / Dockerfile / docker-entrypoint.sh   Alpine 镜像内置 Nginx 反代与 Redis 入口
   scheduler.rs                  后台调度器（10 个循环：日更 / 盘前因子 / 热榜 / 代理池 / 回补 /
@@ -94,7 +96,11 @@ WEB_ENABLED=false cargo run --release
 | `TASKS_WORKERS` / `TASKS_QUEUE_SIZE` / `TASKS_TIMEOUT_SEC` / `TASKS_SHUTDOWN_GRACE_SEC` / `TASKS_RESULT_TTL_SEC` / `TASKS_MAX_RETAINED` | 后台任务池参数（覆盖 `[tasks]`） | 4 / 64 / 7200 / 5 / 7200 / 1000 |
 | `WENCAI_COOKIE` / `WENCAI_PROXY_URL` / `WENCAI_TIMEOUT_SEC` / `WENCAI_MIN_INTERVAL_MS` / `WENCAI_MAX_RETRIES` | 问财上游配置（`wencai-rs 0.1.2`，覆盖 `[wencai]`，Cookie 属敏感凭证请勿提交） | 空 / 空 / 25 / 500 / 1 |
 | `WENCAI_BASE_URL` | 问财网关/本地 mock 地址（默认 `https://www.iwencai.com`；HTTP 仅测试/内网） | `https://www.iwencai.com` |
-| `RUST_LOG` | 日志过滤 | `info,tower_http=warn,sqlx=warn` |
+| `RUST_LOG` | 日志级别过滤（控制台与文件共用；默认 `info,tower_http=warn,sqlx=warn`） | `info,tower_http=warn,sqlx=warn` |
+| `LOG_CONSOLE` / `LOG_FILE` | 是否输出到 stdout / 文件（覆盖 `[logging].console/file`） | `true` / `true` |
+| `LOG_DIR` | 日志目录（相对数据目录解析；默认 `<data_dir>/logs`，容器内持久化到 `/app/data/logs`） | `<data_dir>/logs` |
+| `LOG_MAX_FILE_BYTES` | 单日志文件最大字节数（按字节严格轮转） | `2097152`（2 MiB） |
+| `LOG_MAX_FILES` | 日志文件总数上限（含活跃文件；`3` = `oneday-rs.log` + `.1` + `.2`） | `3`（1+2） |
 
 启动日志只输出脱敏配置摘要，不打印 token / 密码。
 
@@ -129,6 +135,24 @@ WEB_ENABLED=false cargo run --release
   - `GET /api/data/bj-purge/{task_id}`：轮询任务状态与删除统计。
 - 集合竞价快照默认按前端表格字段白名单裁剪（`detail=true` 返回全量，Redis 日缓存保留全量）；历史验证改为后台预计算并持久化到 `call_auction_validation_cache`，`GET /api/auction/validation` 只读缓存（返回 `ready/stale/job`），`GET /api/auction/validation/job` 轮询进度，`POST /api/auction/validation/recompute` 强制重算。
   - 清理内容：28 张代码表 + `track_pool/track_daily` + `watchlist/watchlist_group_item`（联动明细、重建竞价日汇总与日线年汇总、清 `api`/`bf` 缓存前缀、写 `bj_purged_v1/bj_purged_at` meta），支持 dry-run 预览与幂等重跑。
+
+## 日志
+
+- 采用成熟组合 `tracing` + `tracing-subscriber`（门面/格式化）+ `file-rotate`（按字节大小轮转），配置见 `config.toml` 的 `[logging]` 与 `src/logging.rs`。
+- 默认同时输出 **控制台（stdout）** 与 **文件**：
+  - 日志文件：`<LOG_DIR>/oneday-rs.log`（默认 `<data_dir>/logs`，容器内 `/app/data/logs`，随 `./data` 挂载持久化）；
+  - 轮转规则：单文件最大 **2 MiB**、文件总数最多 **3**（`oneday-rs.log` 活跃 + `.1` + `.2` 两个归档，即 1+2 模式），超过上限按字节切分并滚动，旧归档自动淘汰；
+  - 级别过滤由 `RUST_LOG` 统一控制；console 与 file 可分别用 `LOG_CONSOLE`、`LOG_FILE` 独立关闭（如 `LOG_CONSOLE=false` 只写文件；`LOG_FILE=false` 只写控制台）；
+  - 文件日志初始化失败（目录不可写等）只告警并自动回退控制台输出，不阻断服务启动。
+
+```toml
+[logging]
+console = true          # 输出到 stdout
+file = true             # 输出到轮转文件
+dir = "logs"            # 相对数据目录：data/logs；容器内 /app/data/logs
+max_file_bytes = 2097152  # 2 MiB
+max_files = 3           # 1 活跃 + 2 归档（1+2）
+```
 
 ## 命令行工具（运维/排障）
 
@@ -169,7 +193,7 @@ docker compose -f docker-compose-prod.yml up -d   # 生产：使用已发布镜�
     `WEB_ENABLED=false` 在 Rust 层控制），`WEB_DIST` 运行时不再需要。
   - 健康检查：`wget http://127.0.0.1:8000/api/health`（经 Nginx）。
   - 纯 API 容器：`docker run -e WEB_ENABLED=false ...`，`/` 返回 404 JSON，`/api/*` 正常。
-- 容器内默认 `TZ=Asia/Shanghai`、`STOCK_DATA_DIR=/app/data`；挂载 `./data` 持久化 SQLite 库、`./stock-report` 读取日报。
+- 容器内默认 `TZ=Asia/Shanghai`、`STOCK_DATA_DIR=/app/data`；挂载 `./data` 持久化 SQLite 库与日志（`/app/data/logs/oneday-rs.log`，2 MiB × 1+2 轮转）、`./stock-report` 读取日报。
 - **仅支持单实例部署**：后台调度器无分布式锁（与原实现一致），请勿横向扩容多个同时运行调度任务的副本（Q-009 已确认关闭）。
 
 ## 版本发布（GitHub Actions）

@@ -9,6 +9,7 @@ pub mod db_migrate;
 pub mod error;
 pub mod extract;
 pub mod factor;
+pub mod logging;
 pub mod login_guard;
 pub mod modules;
 pub mod proxy_pool;

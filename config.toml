@@ -13,6 +13,18 @@ dir = "data"
 # 可用环境变量 WEB_ENABLED（兼容 SERVE_WEB）覆盖。
 enabled = true
 
+[logging]
+# 日志输出：console（stdout）+ file（按大小轮转）
+console = true
+file = true
+# 日志目录（相对数据目录解析；容器内即 /app/data/logs，随 ./data 持久化）
+dir = "logs"
+# 单个日志文件最大字节数（默认 2 MiB）
+max_file_bytes = 2097152
+# 日志文件总数上限（含当前活跃文件；默认 3 = 1 活跃 + 2 个轮转归档）
+max_files = 3
+# 级别过滤继续由 RUST_LOG 控制（默认 info,tower_http=warn,sqlx=warn）
+
 [database]
 # 数据库连接串，SQLAlchemy 方言无关，支持 sqlite / mysql / postgresql。
 # 优先级：环境变量 STOCK_DATABASE_URL > 本项 > 默认 sqlite（data.dir/stock.db）

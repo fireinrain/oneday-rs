@@ -28,15 +28,6 @@ fn verify_tz() {
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new("info,tower_http=warn,sqlx=warn")
-            }),
-        )
-        .with_target(true)
-        .init();
-
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() > 1 {
         let code = match argv[1].as_str() {
@@ -56,8 +47,9 @@ async fn main() {
         std::process::exit(code);
     }
 
-    verify_tz();
     let config = Config::load();
+    oneday_rs::logging::init(&config);
+    verify_tz();
     tracing::info!("启动配置: {}", redacted_summary(&config));
 
     let state = match AppState::new(config).await {
@@ -234,6 +226,7 @@ async fn run_migrate_kline_to_raw(args: &[String]) -> i32 {
         .filter(|s| !s.is_empty())
         .collect();
     let config = Config::load();
+    oneday_rs::logging::init(&config);
     let state = match AppState::new(config).await {
         Ok(s) => s,
         Err(e) => {
@@ -313,6 +306,7 @@ async fn run_migrate_nt_kline_to_raw(args: &[String]) -> i32 {
         Some(code_list)
     };
     let config = Config::load();
+    oneday_rs::logging::init(&config);
     let state = match AppState::new(config).await {
         Ok(s) => s,
         Err(e) => {

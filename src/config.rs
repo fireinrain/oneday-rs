@@ -78,6 +78,17 @@ pub struct Config {
     pub wencai_min_interval_ms: i64,
     pub wencai_max_retries: i64,
 
+    /// 是否输出日志到控制台（stdout）
+    pub log_console: bool,
+    /// 是否输出日志到文件（按大小轮转）
+    pub log_file: bool,
+    /// 日志目录（相对 data_dir 解析）
+    pub log_dir: PathBuf,
+    /// 单个日志文件最大字节数（默认 2 MiB）
+    pub log_max_file_bytes: u64,
+    /// 日志文件总数上限（含当前写入文件；默认 3 = 1 活跃 + 2 归档）
+    pub log_max_files: usize,
+
     raw: toml::Value,
 }
 
@@ -263,6 +274,29 @@ impl Config {
         let wencai_max_retries =
             env_i64_or("WENCAI_MAX_RETRIES", "wencai", "max_retries", 1).max(0);
 
+        let log_console = env_str("LOG_CONSOLE")
+            .or_else(|| Self::get_str(&raw, "logging", "console"))
+            .map(|v| parse_bool_setting(&v))
+            .unwrap_or(true);
+        let log_file = env_str("LOG_FILE")
+            .or_else(|| Self::get_str(&raw, "logging", "file"))
+            .map(|v| parse_bool_setting(&v))
+            .unwrap_or(true);
+        let log_dir_raw = env_str("LOG_DIR")
+            .or_else(|| Self::get_str(&raw, "logging", "dir"))
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "logs".to_string());
+        let log_dir = resolve_path(&data_dir, &log_dir_raw);
+        let log_max_file_bytes = env_i64_or(
+            "LOG_MAX_FILE_BYTES",
+            "logging",
+            "max_file_bytes",
+            2 * 1024 * 1024,
+        )
+        .clamp(1024, 1024 * 1024 * 1024) as u64;
+        let log_max_files =
+            env_i64_or("LOG_MAX_FILES", "logging", "max_files", 3).clamp(2, 50) as usize;
+
         Self {
             base_dir,
             config_path,
@@ -309,6 +343,11 @@ impl Config {
             wencai_timeout_sec,
             wencai_min_interval_ms,
             wencai_max_retries,
+            log_console,
+            log_file,
+            log_dir,
+            log_max_file_bytes,
+            log_max_files,
             raw,
         }
     }
@@ -364,6 +403,11 @@ impl Config {
             wencai_timeout_sec: 25,
             wencai_min_interval_ms: 500,
             wencai_max_retries: 1,
+            log_console: true,
+            log_file: false,
+            log_dir: data_dir.join("logs"),
+            log_max_file_bytes: 2 * 1024 * 1024,
+            log_max_files: 3,
             raw: toml::Value::Table(Default::default()),
         }
     }
@@ -472,6 +516,11 @@ pub fn redacted_summary(cfg: &Config) -> serde_json::Value {
         "bind": cfg.bind,
         "fetch_retry": cfg.fetch_retry,
         "fetch_timeout": cfg.fetch_timeout,
+        "log_console": cfg.log_console,
+        "log_file": cfg.log_file,
+        "log_dir": cfg.log_dir.display().to_string(),
+        "log_max_file_bytes": cfg.log_max_file_bytes,
+        "log_max_files": cfg.log_max_files,
     })
 }
 
