@@ -43,4 +43,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build image
-        run: docker build -t oneday-rs:ci .
+        run: DOCKER_BUILDKIT=1 docker build -t oneday-rs:ci .
+      - name: Smoke test image (Nginx proxy + embedded web)
+        run: |
+          set -euo pipefail
+          docker run -d --name oneday-ci -p 18080:8000 \
+            -e NATIONALTM_MOCK=true oneday-rs:ci
+          cleanup() {
+            docker rm -f oneday-ci oneday-ci-api >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:18080/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18080/api/health | grep -q '"code":0'
+          curl -fsS http://127.0.0.1:18080/ | grep -qi '<html'
+          docker rm -f oneday-ci >/dev/null
+          # 纯 API 模式：非 /api 路径 404 JSON，健康检查仍 200
+          docker run -d --name oneday-ci-api -p 18081:8000 \
+            -e NATIONALTM_MOCK=true -e WEB_ENABLED=false oneday-rs:ci
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:18081/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          test "$(curl -s -o /tmp/oneday-root.json -w '%{http_code}' http://127.0.0.1:18081/)" = "404"
+          grep -q '"code":404' /tmp/oneday-root.json
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/api/health)" = "200"
+          docker rm -f oneday-ci-api >/dev/null

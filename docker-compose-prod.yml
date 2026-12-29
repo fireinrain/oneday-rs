@@ -11,7 +11,8 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - FFS_BASE_DIR=/app
-      - FFS_BIND=0.0.0.0:8000
+      # 容器内 Nginx 对外监听 8000，反代到内部 Rust 127.0.0.1:8080
+      - FFS_BIND=127.0.0.1:8080
       - STOCK_DATA_DIR=/app/data
       - STOCK_REPORT_DIR=/app/stock-report
       - STOCK_FETCH_RETRY=3
@@ -20,6 +21,8 @@ services:
       # 镜像内置 Redis（Alpine + redis-server），由 docker-entrypoint.sh 在 127.0.0.1:6379 启动。
       # 使用外部 Redis 时改为 EMBED_REDIS=0 并设置 REDIS_URL=redis://host:6379/0
       - EMBED_REDIS=1
+      # 运行时前端开关：true=内嵌前端，false=纯 API 模式（构建时前端始终内嵌）
+      - WEB_ENABLED=true
       # 报告仓库拉取（按需配置）
       # - GITHUB_TOKEN=...
       # - STOCK_REPORT_REPO=fireinrain/fight-for-stock

@@ -7,3 +7,7 @@ web/vite-app/dist
 .idea
 *.log
 stock-report
+.DS_Store
+.github
+migration-docs
+tests

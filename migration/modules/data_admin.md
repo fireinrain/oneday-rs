@@ -165,3 +165,10 @@
 - Rust 启动自动迁移：51→58 表、创建 `adj_factor`/`call_auction_validation_cache` 等、`schema_version=3`、`kline_price_mode=migrating`、`nt_kline_price_mode=legacy_qfq`，业务表行数保持不变。
 - CLI：`migrate-kline-to-raw --dry-run --limit 3` → `codes=5237, pending=3, mode=legacy_qfq, status=dry_run`；`migrate-nt-kline-to-raw --dry-run --limit 3` → `market_codes=1548, market_rows=2322469, target_codes=0, status=dry_run`；真实单票 `--codes 000001 --limit 1` → `status=migrated, rows=3157, mode=raw`，`adj_factor(000001)=32`、最新日线 `20261228` 写入成功（外部行情源在线）。
 - 未在本次会话跑完 5237 只全量后台迁移（预计数小时且受外部源限流），全量完成仍归 Q-023 说明项。
+
+
+## 2026-12-29 Fuyao 真实 Key 在线验收（Q-002）
+- 真实 `prices/historical(adjust=none)`：600000 在 20261218~20261229 返回 8 条（首条 close=10.41、amount=516867851.67、volume=49476486；末条 20261229 close=11.2），日期 ms 东八区转换/字段映射正确。
+- 强制腾讯 fqkline 失败后 `store::ensure_kline_tx` 走 Fuyao 兜底：真实落库 8 行、最新 20261229 close=11.2、amount 写入成功。
+- 三池真实响应（date_ms=20261228）：limit_up total=53/pages=3、limit_break total=16/pages=1、limit_down total=59/pages=3；真实字段映射修正：涨停 `open_times→break_count`、炸板 `first_seal_time→first_seal`。
+- `ensure_history(state,"20261228")` 真实回补成功：up=53/br=16/dn=59，写入 `fetch:ths_backfill` 标记，二次调用返回 cached 不再请求。

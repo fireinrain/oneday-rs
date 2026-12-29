@@ -12,7 +12,7 @@ A 股复盘与选股回测系统，由原 Python FastAPI 项目（`fight-for-sto
 - **数据库**：sqlx 0.8 + `Any` 驱动，无缝支持 SQLite / MySQL / PostgreSQL（`STOCK_DATABASE_URL` 切换）；启动时按方言幂等建表、自动无痛补齐旧库列/清理废弃对象/补索引并记录 `schema_version`（见 `migration/DB_MIGRATION.md`）。SQLite 走文件快照备份，MySQL / PostgreSQL 走逻辑导出（`data.sql` + `schema.sql` + `manifest.json` zip）
 - **缓存**：Redis（`redis` crate，保留原 `api/cache.py` key/TTL/single-flight/前缀失效/降级协议；Redis 不可用时自动降级直查）
 - **HTTP 客户端**：reqwest（上游东财/腾讯/新浪/同花顺/财联社/CoinLore 等抓取）
-- **前端**：Vue 3 + Vite + TypeScript（`web/vite-app`，构建产物在编译期由 `build.rs` 打包进 Rust 二进制，由 `src/web.rs` 提供静态资源与 SPA fallback，运行时不再依赖磁盘 dist）
+- **前端**：Vue 3 + Vite + TypeScript（`web/vite-app`，构建产物在编译期由 `build.rs` 打包进 Rust 二进制，由 `src/web.rs` 提供静态资源与 SPA fallback，运行时不再依赖磁盘 dist；通过 `[web].enabled` / `WEB_ENABLED` 可在运行时切换「内嵌前端」或「纯 API 模式」，打包始终内嵌前端）
 - **配置**：`config.toml` + 环境变量覆盖（`config.rs`）
 
 ## 目录结构
@@ -27,6 +27,7 @@ src/
   thsdsource.rs                 同花顺开放数据 Fuyao 适配（hithink-finance-rs：历史涨跌停池/人气榜/日K兜底/异动）
   cache.rs tasks.rs security.rs Redis 缓存、后台任务池、认证与权限
   extract.rs error.rs response.rs time.rs
+  nginx.conf / Dockerfile / docker-entrypoint.sh   Alpine 镜像内置 Nginx 反代与 Redis 入口
   scheduler.rs                  后台调度器（10 个循环：日更 / 盘前因子 / 热榜 / 代理池 / 回补 /
                                 可转债 / 国家队 / 竞价 / 竞价历史验证 / 问财订阅）
   modules/<module>/             按业务模块垂直切分（watch / fundflow / hot_rank / live / auction /
@@ -54,6 +55,14 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 
 浏览器访问 `http://127.0.0.1:8080/`。默认管理员账号来自 `config.toml` 的 `[admin]`（可用 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 覆盖）。
 
+纯 API 模式（仍会把前端编进二进制，仅关闭静态资源与 SPA fallback；`/api/*`、`/api/docs`、`/api/health` 正常，其它非 API 路径返回 404 JSON）：
+
+```bash
+# 方式一：config.toml [web] enabled = false
+# 方式二：环境变量覆盖（SERVE_WEB 兼容）
+WEB_ENABLED=false cargo run --release
+```
+
 ## 配置
 
 优先级：**环境变量 > `config.toml`**。常用环境变量：
@@ -66,7 +75,8 @@ redis-server --daemonize yes --save "" --appendonly no --maxmemory 128mb --maxme
 | `STOCK_DATA_DIR` | 数据目录（SQLite 库、缓存、THS 会话） | `<base>/data` |
 | `STOCK_DATABASE_URL` | 数据库连接串，支持 SQLite / MySQL / PostgreSQL（`mysql://user:pass@host:3306/db`、`postgresql://user:pass@host:5432/db`、`sqlite:///<path>`；兼容 `+driver` 写法） | `sqlite:///<data>/stock.db` |
 | `STOCK_REPORT_DIR` | 报告目录 | `<base>/stock-report` |
-| `WEB_DIST` | 前端构建产物目录 | `<base>/web/vite-app/dist` |
+| `WEB_DIST` | 前端构建产物目录（仅构建时由 build.rs 读取并内嵌） | `<base>/web/vite-app/dist` |
+| `WEB_ENABLED` / `SERVE_WEB` | 运行时前端开关：`true`=内嵌前端，`false`=纯 API 模式（覆盖 `[web].enabled`；前端始终打包进二进制） | `true` |
 | `REDIS_URL` | Redis 地址 | `redis://127.0.0.1:6379/0` |
 | `STOCK_HOT_RANK_KEEP_DAYS` | 热榜快照保留天数（<=0 不清理） | `90` |
 | `STOCK_FETCH_RETRY` / `STOCK_FETCH_TIMEOUT` | 抓取重试次数（上限 3）/ 超时秒数 | 配置值 |
@@ -140,18 +150,26 @@ oneday-rs migrate-nt-kline-to-raw [--codes 600519.SH] [--limit 50] [--dry-run] [
 - `migrate-db` 与 Python 一致：目标库自动建表/补列/补索引（`--no-migrate` 关闭）、按表分批流式复制且唯一冲突跳过（可中断重跑）、跳过源库废弃表/列并提示、迁移后逐表校验行数（`--no-verify` 关闭）、PostgreSQL 迁移后重置自增序列；失败输出 `迁移失败: ...` 并返回退出码 1。
 - 两个 kline 迁移命令退出码：`already_raw`/`dry_run`/`migrated` 返回 0，`partial` 返回 1（与 Python 脚本一致）；服务启动后台自动迁移仍由 `auto_migrate` 流程（`price_migrate::ensure_and_start`）负责，日常无需手动执行。
 
-## 部署
+## 部署（Alpine + 内置 Redis + Nginx）
 
-多阶段 `Dockerfile`（Node 构建前端 → Rust 构建二进制并把 `web/vite-app/dist` 内嵌进二进制 → **Alpine 运行时 + 内置 Redis**）：
+多阶段 `Dockerfile`（Node 构建前端 → Rust 构建二进制并把 `web/vite-app/dist` 内嵌进二进制 → **精简 Alpine 运行时 + 内置 Redis + Nginx**）：
 
 ```bash
 docker compose up -d --build       # 开发/试用：构建并运行，映射 9988:8000
 docker compose -f docker-compose-prod.yml up -d   # 生产：使用已发布镜像 ghcr.io/fireinrain/oneday-rs:latest
 ```
 
-- 运行时镜像基于 `alpine:3.20`，内置 `redis-server`；`docker-entrypoint.sh` 默认（`EMBED_REDIS=1`）在容器内启动 Redis（`127.0.0.1:6379`，128MB LRU）。
-  如需使用外部 Redis：设置 `EMBED_REDIS=0` 与 `REDIS_URL=redis://host:6379/0`。
-- 前端已内嵌进二进制，`WEB_DIST` 不再必需；容器内默认 `TZ=Asia/Shanghai`、`FFS_BIND=0.0.0.0:8000`、`STOCK_DATA_DIR=/app/data`；挂载 `./data` 持久化 SQLite 库、`./stock-report` 读取日报。
+- 运行时基于 `alpine:3.20`，安装 `nginx` + `redis` + `ca-certificates` + `tzdata` 并清理 apk 缓存；
+  - **Nginx 对外监听 `8000`**（容器端口保持 `9988:8000` 映射），反向代理到内部 Rust `127.0.0.1:8080`
+    （配置见根目录 `nginx.conf`：保留 Host/X-Real-IP/X-Forwarded-*、keepalive、300s 超时、gzip、无请求体上限）。
+  - `docker-entrypoint.sh` 默认（`EMBED_REDIS=1`）启动内置 `redis-server`（`127.0.0.1:6379`，128MB LRU），
+    再同时拉起 Nginx 与 Rust 应用并转发退出信号；任一进程退出容器即退出。
+    如需使用外部 Redis：设置 `EMBED_REDIS=0` 与 `REDIS_URL=redis://host:6379/0`。
+  - Rust 内部监听 `FFS_BIND=127.0.0.1:8080`；前端由 Rust 内嵌资源提供（Nginx 全量反代，纯 API 模式由
+    `WEB_ENABLED=false` 在 Rust 层控制），`WEB_DIST` 运行时不再需要。
+  - 健康检查：`wget http://127.0.0.1:8000/api/health`（经 Nginx）。
+  - 纯 API 容器：`docker run -e WEB_ENABLED=false ...`，`/` 返回 404 JSON，`/api/*` 正常。
+- 容器内默认 `TZ=Asia/Shanghai`、`STOCK_DATA_DIR=/app/data`；挂载 `./data` 持久化 SQLite 库、`./stock-report` 读取日报。
 - **仅支持单实例部署**：后台调度器无分布式锁（与原实现一致），请勿横向扩容多个同时运行调度任务的副本（Q-009 已确认关闭）。
 
 ## 版本发布（GitHub Actions）
@@ -163,7 +181,8 @@ docker compose -f docker-compose-prod.yml up -d   # 生产：使用已发布镜�
    - `x86_64-apple-darwin`、`aarch64-apple-darwin`
    - `x86_64-pc-windows-msvc`
    - 产物附带 `config.toml`、`README.md` 与 `sha256` 校验文件，发布到对应 GitHub Release。
-2. `docker`：构建多阶段 Alpine 镜像（含 Redis）并推送到 `ghcr.io/fireinrain/oneday-rs`，tag 为版本号、`major.minor` 与 `latest`。
+2. `docker`：使用 QEMU + Buildx 构建 **`linux/amd64` + `linux/arm64`** 多架构 Alpine 镜像（内置 Redis + Nginx）并推送到 `ghcr.io/fireinrain/oneday-rs`，tag 为版本号、`major.minor` 与 `latest`。
+3. CI 的 `docker` job 会构建镜像并做容器冒烟：默认内嵌前端 `/api/health` 200 + `/` HTML，以及 `WEB_ENABLED=false` 纯 API 模式 `/` 404 JSON / `/api/health` 200。
 
 发布示例：
 
@@ -189,14 +208,14 @@ cargo clippy --all-targets
 
 - 在 [Fuyao 控制台](https://fuyao.aicubes.cn/admin/) 申请 API Key，通过环境变量 `HITHINK_FINANCE_API_KEY`（兼容 `FUYAO_API_KEY`）或 `config.toml` 的 `[ths] api_key` 配置；`HITHINK_FINANCE_BASE_URL` / `[ths] base_url` 可覆盖服务地址。
 - 未配置 Key 时不启用该源：历史池兜底返回 `{status:"unavailable",source:"thsdk"}`，`/api/live/ths/*` 返回 503「同花顺数据源不可用」，与原降级路径一致。
-- 已覆盖：历史涨停/炸板/跌停池回补（按交易日分页遍历 Fuyao 三池）、个股人气榜（24h 热股榜，过滤北交所）、日 K 第三兜底源（`adjust=none`）、盘口异动路由（由 Fuyao 个股异动解读字段适配）。Fuyao 公开 API 无股票行业映射接口，行业字段仍由持久缓存 + 东财 `f100` 补齐；真实 Key 在线验收与字段差异记录在 `migration/NEEDS_CONFIRMATION.md` Q-002。
-
-- `migration/ERROR_CODES.md`：统一错误码与上游 HTTP 错误文案设计（Q-014）
+- 已覆盖：历史涨停/炸板/跌停池回补（按交易日分页遍历 Fuyao 三池）、个股人气榜（24h 热股榜，过滤北交所）、日 K 第三兜底源（`adjust=none`）、盘口异动路由（由 Fuyao 个股异动解读字段适配）。Fuyao 公开 API 无股票行业映射接口，行业字段仍由持久缓存 + 东财 `f100` 补齐；真实 Key 在线接口验收已通过（三池/历史K/人气榜/异动实际响应），字段语义差异与人工确认项记录在 `migration/NEEDS_CONFIRMATION.md` Q-002。
 
 ## 迁移文档
 
+- `migration/ERROR_CODES.md`：统一错误码与上游 HTTP 错误文案设计（Q-014）
+
 - `migration/audit/PROJECT_AUDIT.md`：源项目画像
-- `migration/audit/routes.csv`、`migration/audit/openapi.json`：当前 186 条路由的基线
+- `migration/audit/routes.csv`、`migration/audit/openapi.json`：当前 190 条路由的基线
 - `migration/audit/models.md`、`database.md`、`integrations.md`、`dependencies.md`、`deployment.md`、`risk-register.md`
 - `migration/API_COMPATIBILITY_MATRIX.md`：接口兼容矩阵
 - `migration/NEEDS_CONFIRMATION.md`：待人工确认项（Q-001…）

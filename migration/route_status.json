@@ -344,15 +344,15 @@
   },
   "GET /api/live/ths/changes": {
     "status": "VERIFIED",
-    "test": "thsdsource::tests::fuyao_klines_popularity_and_changes_mapping；live::tests::ths_routes_use_fuyao_and_degrade_when_key_missing（Fuyao mock 映射/北交所过滤/非法 limit/无 Key 503）",
-    "note": "Fuyao special_data_anomaly_analysis_list 适配（bulk 头字段映射见 live.md）；未配置 HITHINK_FINANCE_API_KEY 时 503 同花顺数据源不可用；真实 Key 在线验收待 Q-002",
-    "verification": "离线/本地已验证"
+    "test": "离线：thsdsource mock 映射/北交所过滤/非法 limit/无 Key 503；真实在线（Fuyao Key）：special_data_anomaly_analysis_list 275 条映射成功",
+    "note": "Fuyao 个股异动解读适配（title=analysis_content/main_title=type=tag_name/news_title=关键词/codes=[{code,name}]，published_at 取快照 timestamp）；真实 Key 在线验证通过",
+    "verification": "离线与在线均已验证"
   },
   "GET /api/live/ths/popularity": {
     "status": "VERIFIED",
-    "test": "thsdsource::tests::fuyao_klines_popularity_and_changes_mapping；live::tests::ths_routes_use_fuyao_and_degrade_when_key_missing（Fuyao hot-stock-list mock、北交所过滤、非法 limit、无 Key 503）",
-    "note": "Fuyao special_data_hot_stock_list（24h 日榜，单次最多100条），未配置 Key 时 503 同花顺数据源不可用；真实 Key 在线验收待 Q-002",
-    "verification": "离线/本地已验证"
+    "test": "离线：thsdsource mock 映射/北交所过滤/非法 limit/无 Key 503；真实在线（Fuyao Key）：special_data_hot_stock_list 返回 5 条字段完整",
+    "note": "Fuyao special_data_hot_stock_list 24h 日榜（单次最多100条）；真实 Key 在线验证通过",
+    "verification": "离线与在线均已验证"
   },
   "GET /api/nt/groups": {
     "status": "VERIFIED",

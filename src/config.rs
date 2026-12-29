@@ -54,6 +54,8 @@ pub struct Config {
     pub report_dir: PathBuf,
     /// 前端构建产物目录（默认 `<base>/web/vite-app/dist`，环境变量 `WEB_DIST` 覆盖）
     pub web_dist: PathBuf,
+    /// 运行时是否启用内嵌前端（默认 true；false = 纯 API 模式，仅关闭静态资源/SPA fallback）
+    pub serve_web: bool,
     /// 监听地址：环境变量 `FFS_BIND`（默认 127.0.0.1:8080）
     pub bind: String,
     /// GitHub API Token（每日报告回落到 GitHub 时使用）
@@ -217,6 +219,11 @@ impl Config {
         let web_dist = env_str("WEB_DIST")
             .map(|p| resolve_path(&base_dir, &p))
             .unwrap_or_else(|| base_dir.join("web/vite-app/dist"));
+        let serve_web = env_str("WEB_ENABLED")
+            .or_else(|| env_str("SERVE_WEB"))
+            .or_else(|| Self::get_str(&raw, "web", "enabled"))
+            .map(|v| parse_bool_setting(&v))
+            .unwrap_or(true);
         let bind = env::var("FFS_BIND").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
         let github_token = env::var("GITHUB_TOKEN").unwrap_or_default();
         let github_repo = env::var("STOCK_REPORT_REPO")
@@ -286,6 +293,7 @@ impl Config {
             hithink_base_url,
             report_dir,
             web_dist,
+            serve_web,
             bind,
             github_token,
             github_repo,
@@ -340,6 +348,7 @@ impl Config {
             hithink_base_url: hithink_finance_rs::DEFAULT_BASE_URL.to_string(),
             report_dir: data_dir.join("stock-report"),
             web_dist: data_dir.join("web"),
+            serve_web: true,
             bind: "127.0.0.1:0".into(),
             github_token: String::new(),
             github_repo: String::new(),
@@ -435,6 +444,13 @@ fn env_str(name: &str) -> Option<String> {
     env::var(name).ok().filter(|s| !s.is_empty())
 }
 
+fn parse_bool_setting(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
 fn resolve_path(base: &Path, raw: &str) -> PathBuf {
     let p = PathBuf::from(raw);
     if p.is_absolute() {
@@ -452,6 +468,7 @@ pub fn redacted_summary(cfg: &Config) -> serde_json::Value {
         "database_url": mask_url(&cfg.database_url),
         "report_dir": cfg.report_dir.display().to_string(),
         "web_dist": cfg.web_dist.display().to_string(),
+        "serve_web": cfg.serve_web,
         "bind": cfg.bind,
         "fetch_retry": cfg.fetch_retry,
         "fetch_timeout": cfg.fetch_timeout,

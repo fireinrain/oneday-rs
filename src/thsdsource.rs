@@ -433,7 +433,12 @@ fn map_pool_item(kind: PoolKind, d: &str, item: &Value) -> Option<RowMap> {
                 norm_hhmmss(&as_str(item.get("limit_up_time"))),
             );
             m.insert("last_seal".into(), Value::Null);
-            m.insert("break_count".into(), Value::Null);
+            m.insert(
+                "break_count".into(),
+                as_i64(item.get("open_times"))
+                    .map(Value::from)
+                    .unwrap_or(Value::Null),
+            );
             m.insert("up_count".into(), Value::Null);
             m.insert(
                 "consecutive".into(),
@@ -460,7 +465,10 @@ fn map_pool_item(kind: PoolKind, d: &str, item: &Value) -> Option<RowMap> {
             m.insert("float_mv".into(), Value::Null);
             m.insert("total_mv".into(), Value::Null);
             m.insert("turnover".into(), opt_f64(item.get("turnover_ratio_pct")));
-            m.insert("first_seal".into(), Value::Null);
+            m.insert(
+                "first_seal".into(),
+                norm_hhmmss(&as_str(item.get("first_seal_time"))),
+            );
             m.insert(
                 "break_count".into(),
                 as_i64(item.get("open_times"))
@@ -873,12 +881,13 @@ mod tests {
                 "last_price":10.5,"price_change_ratio_pct":10.0,
                 "limit_up_time":"09:34","limit_up_reason":"银行",
                 "continue_day_text":"2连板","continue_day_cnt":2,
-                "seal_money":123456.0,"max_seal_money":200000.0
+                "seal_money":123456.0,"max_seal_money":200000.0,"open_times":1
             }),
             "break" => json!({
                 "thscode":"000001.SZ","ticker":"000001","name":"平安银行",
                 "last_price":9.8,"price_change_ratio_pct":5.2,
-                "open_times":3,"turnover_ratio_pct":8.1,"turnover":1250000000.0
+                "open_times":3,"turnover_ratio_pct":8.1,"turnover":1250000000.0,
+                "first_seal_time":"09:39","last_seal_time":"13:57"
             }),
             _ => json!({
                 "thscode":"600001.SH","ticker":"600001","name":"邯郸钢铁",
@@ -1101,6 +1110,7 @@ mod tests {
         assert_eq!(row["seal_amt"], 123456.0);
         assert_eq!(row["first_seal"], "093400");
         assert_eq!(row["consecutive"], 2);
+        assert_eq!(row["break_count"], 1);
         assert_eq!(row["up_reason"], "银行");
         let br = crate::store::get_pool(&state.db, "break", "20260106", "20260106")
             .await
@@ -1108,6 +1118,7 @@ mod tests {
         assert_eq!(br.len(), 1);
         assert_eq!(br[0]["amount"], 1250000000.0);
         assert_eq!(br[0]["break_count"], 3);
+        assert_eq!(br[0]["first_seal"], "093900");
         let dn = crate::store::get_pool(&state.db, "limit_down", "20260106", "20260106")
             .await
             .unwrap();

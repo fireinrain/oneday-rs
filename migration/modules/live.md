@@ -64,3 +64,10 @@
 ## 2026-12-29 热度代理在线验证（Q-023）
 - 真实上游 `http://wzslinker.top/companys/情绪为王-01八一热榜.html` 可达（HTTP 200，约 72KB HTML）。
 - Rust 真实服务在线实测：`GET /api/hot-rank/heat-list` → 200 `text/html; charset=utf-8`（约 72KB）；`GET /api/hot-rank/heat-proxy/companys/...` → 200 且 HTML 内 `/companys/` 已改写为 `/api/hot-rank/heat-proxy/companys/`；`POST /api/hot-rank/heat-proxy/companys/...` → 透传上游 405（该页面本身仅支持 GET；POST 转发/body 上限等契约由离线 mock 单测覆盖）。
+
+
+## 2026-12-29 同花顺 Fuyao 真实 Key 在线验收（Q-002）
+- 仅在环境变量注入真实 `HITHINK_FINANCE_API_KEY`，未写入仓库/日志：
+  - `special_data_hot_stock_list(period=day, limit=5)` 真实返回 5 条（字段 heat/name/rank/rank_change/rank_trend/thscode/ticker），`popularity_rank(5)` 输出 `source=ths,total=5,first=002086(东方海洋)`。
+  - `special_data_anomaly_analysis_list` 真实返回 275 条（analysis_content/tag_name/keyword_list/thscode）；`market_change_events(5)` 输出 `total=5,time=11:29,type=跌停,codes=002405,title_len=168`。
+  - 语义说明：真实响应 `timestamp` 为当前快照时间，非每条事件独立发布时间；`/ths/changes` 使用个股异动解读适配，字段映射（title=analysis_content/main_title,type=tag_name/news_title=关键词/codes=[{code,name}]）保留。

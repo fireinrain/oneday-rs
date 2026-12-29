@@ -6,6 +6,13 @@
 # 数据目录（SQLite 库与缓存）。容器内由环境变量 STOCK_DATA_DIR 覆盖为 /app/data
 dir = "data"
 
+[web]
+# 构建时前端始终内嵌进二进制（build.rs 打包 web/vite-app/dist）。
+# 运行时开关：true = 启用内嵌前端（静态资源 + SPA fallback）；
+# false = 纯 API 模式（非 /api 路径统一 404 JSON，/api/*、/api/docs、/api/health 正常）。
+# 可用环境变量 WEB_ENABLED（兼容 SERVE_WEB）覆盖。
+enabled = true
+
 [database]
 # 数据库连接串，SQLAlchemy 方言无关，支持 sqlite / mysql / postgresql。
 # 优先级：环境变量 STOCK_DATABASE_URL > 本项 > 默认 sqlite（data.dir/stock.db）

@@ -56,7 +56,7 @@ Rust 之前用 HashMap 导致并列行顺序随机（96 处差异）。修复后
 
 ## 差异 / 待确认
 - 硬时限用 tokio timeout 代替线程 join。
-- Fuyao 公开 REST 无股票行业映射接口（原 Python `thsdsource.industry_map` 仍依赖 thsdk 私有接口），行业来源为持久表 + 东财 f100（Q-002）。
+- Fuyao 公开 REST 无股票行业映射接口（原 Python `thsdsource.industry_map` 仍依赖 thsdk 私有接口；已用真实 Fuyao Key 复核接口清单），行业来源为持久表 + 东财 f100（Q-002 已记录差异）。
 - 代理池依赖的 GitHub 源当前不可用；fundflow 实时资金流直连通常可用，直连失败时才依赖代理节点。
 - 东财实时数据在两次请求间会变化，实时项仅能保证结构与口径一致。
 

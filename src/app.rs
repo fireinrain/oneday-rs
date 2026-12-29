@@ -118,10 +118,22 @@ pub fn build_app(state: AppState) -> Router {
                 .into_response()
         }));
 
+    let serve_web = state.config.serve_web;
     let app = Router::new()
         .merge(api)
-        // 前端已编译进二进制（build.rs 打包 web/vite-app/dist），不再依赖磁盘目录
-        .fallback(crate::web::static_handler)
+        // 构建时始终内嵌前端；运行时由 [web].enabled / WEB_ENABLED 决定是否挂载静态资源与 SPA fallback。
+        // 纯 API 模式下非 API 路径统一 404（JSON 信封），不影响 /api/*、/api/docs、/api/health 等。
+        .fallback(move |uri: axum::http::Uri| async move {
+            if serve_web {
+                crate::web::static_handler(uri).await
+            } else {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"code": 404, "message": "Not Found", "data": null})),
+                )
+                    .into_response()
+            }
+        })
         .layer(middleware);
 
     if cors_origins.is_empty() {
@@ -138,3 +150,100 @@ pub fn build_app(state: AppState) -> Router {
 
 #[allow(dead_code)]
 fn _request_marker(_r: Request<axum::body::Body>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    async fn test_state(tag: &str, serve_web: bool) -> AppState {
+        let dir = std::env::temp_dir().join(format!(
+            "oneday-app-web-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg =
+            crate::config::Config::for_test(&dir, format!("sqlite://{}/stock.db", dir.display()));
+        cfg.serve_web = serve_web;
+        AppState::new(cfg).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn web_mode_can_be_disabled_for_pure_api_and_default_serves_embedded_spa() {
+        let pure_state = test_state("pure", false).await;
+        let pure = build_app(pure_state);
+        // 纯 API 模式：/、/index.html、SPA 路径均 404 JSON；API 与文档不受影响
+        for uri in ["/", "/index.html", "/some/spa/path"] {
+            let resp = pure
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri}");
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["code"], 404);
+            assert_eq!(v["message"], "Not Found");
+        }
+        let resp = pure
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = pure
+            .oneshot(
+                Request::builder()
+                    .uri("/api/docs")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let web_state = test_state("web", true).await;
+        let web = build_app(web_state);
+        let resp = web
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        if crate::web::embedded_file_count() > 0 {
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert!(resp
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .contains("text/html"));
+            // SPA fallback 仍返回 index.html
+            let resp2 = web
+                .oneshot(
+                    Request::builder()
+                        .uri("/some/spa/path")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp2.status(), StatusCode::OK);
+        } else {
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        }
+    }
+}
