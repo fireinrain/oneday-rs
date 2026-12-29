@@ -7,7 +7,7 @@ import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import TradeDatePicker from '../components/TradeDatePicker.vue'
 import { usePalette } from '../theme'
-import { usePoll } from '../composables/usePoll'
+import { useMarketPoll } from '../composables/usePoll'
 import { useLatest } from '../composables/useLatest'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import { marketTrendAlert, trendNoteOf, clearTrendNotes, type TrendPing } from '../alerts/localAlerts'
@@ -31,12 +31,6 @@ const overviewReq = useLatest()
 const indStatusLabel = computed(() =>
   indMinute.value?.market_status === 'open' ? '交易中' : indMinute.value?.market_status === 'lunch' ? '午休' : '已收盘',
 )
-
-function indInterval() {
-  if (indMinute.value?.market_status === 'open') return 10000
-  if (indMinute.value?.market_status === 'lunch') return 30000
-  return 60000
-}
 
 async function loadIndices() {
   try {
@@ -88,7 +82,7 @@ onBeforeUnmount(() => {
 
 // 页面隐藏时停轮询，恢复可见时立刻补一次（见 composables/usePoll.ts）。
 // 指数 10s 一次最费电，后台标签页里跑纯属浪费。
-usePoll(loadIndices, { interval: indInterval, mode: 'timeout' })
+useMarketPoll(loadIndices, { open: 10000, lunch: 30000, closed: null })
 
 const indXList = computed(() => (indMinute.value?.items[0]?.rows || []).map((r) => r.t))
 

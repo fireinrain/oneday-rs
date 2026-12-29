@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api, type CbVolumeItem, type CbVolumeResult, type WatchlistQuote } from '../api'
-import { usePoll } from '../composables/usePoll'
+import { useMarketPoll, usePoll } from '../composables/usePoll'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import EmChartModal from '../components/EmChartModal.vue'
 
@@ -143,6 +143,7 @@ async function loadPool() {
     result.value = await api.cbVolumePool()
     err.value = ''
     if (!slots.value.some((s) => s.slot === selectedSlot.value)) selectedSlot.value = 0
+    void loadQuotes()
   } catch (e: any) {
     err.value = e?.message || '加载可转债放量池失败'
   } finally {
@@ -161,9 +162,9 @@ async function loadQuotes() {
   }
 }
 
-// 观察池按日更落库、后端缓存 5 分钟，60s 拉一次足够；现价走 5s 轮询。
-usePoll(loadPool, { interval: 60000 })
-usePoll(loadQuotes, { interval: 5000, mode: 'interval' })
+// 观察池按日更落库、后端缓存 5 分钟，5min 拉一次即可；现价盘中 5s/午休 30s/收盘停止。
+usePoll(loadPool, { interval: 300000, mode: 'timeout' })
+useMarketPoll(loadQuotes, { open: 5000, lunch: 30000, closed: null })
 
 async function refreshAll() {
   refreshing.value = true

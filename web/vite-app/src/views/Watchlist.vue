@@ -2,7 +2,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type StockSearchHit, type WatchlistGroup, type WatchlistItem } from '../api'
-import { usePoll } from '../composables/usePoll'
+import { useMarketPoll } from '../composables/usePoll'
+import { useMarketClock } from '../composables/useMarketClock'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import ZengZhangTing from './ZengZhangTing.vue'
@@ -34,7 +35,8 @@ import {
 // ---- 自选列表 ----
 const watchlist = ref<WatchlistItem[]>([])
 const watchlistLoading = ref(false)
-const wlMarketStatus = ref<'open' | 'lunch' | 'closed'>('closed')
+const { phase } = useMarketClock()
+const wlMarketStatus = computed(() => phase.value)
 // 行情停更提示：接口失败时必须让用户知道屏幕上的价格不是实时的。
 const wlPollErr = ref('')
 const lastWlOk = ref(Date.now())
@@ -265,7 +267,6 @@ async function loadWatchlist() {
   try {
     const r = await api.watchlistGet()
     watchlist.value = r.items
-    wlMarketStatus.value = r.market_status
     lastWlOk.value = Date.now()
     wlPollErr.value = ''
   } catch (e: any) {
@@ -291,7 +292,6 @@ async function loadQuotes() {
     const r = await api.watchlistQuote(codes)
     lastWlOk.value = Date.now()
     wlPollErr.value = ''
-    wlMarketStatus.value = r.market_status
     for (const it of watchlist.value) {
       const q = r.quotes[it.code]
       if (q) it.quote = q
@@ -484,9 +484,9 @@ async function removeFromGroup(gid: number, wid: number) {
   }
 }
 
-// 自选行情 5s 一轮（后端 @cached(ttl=5)）。预警判定已经搬到服务端，
-// 这里只负责把最新价格画到屏幕上，不再在浏览器里算触发。
-usePoll(loadQuotes, { interval: 5000, mode: 'interval' })
+// 自选行情：盘中 5s、午休 30s、收盘停止；页面隐藏暂停。
+// 预警判定已经搬到服务端，这里只负责把最新价格画到屏幕上。
+useMarketPoll(loadQuotes, { open: 5000, lunch: 30000, closed: null })
 
 async function removeWatchlist(wid: number) {
   wlOpErr.value = ''
@@ -835,7 +835,7 @@ onMounted(() => {
   // 整份列表只在挂载时拉一次：5s 轮询已经改成只打 /api/watchlist/quote。
   // 以前这里不用拉——usePoll 的 immediate 首拉顺带拉了整份；改成只拉报价后
   // 那个首拉就没有代码列表可传，必须显式补上，否则页面永远是空表。
-  void loadWatchlist()
+  void loadWatchlist().then(() => loadQuotes())
   void loadGroups()
 })
 </script>

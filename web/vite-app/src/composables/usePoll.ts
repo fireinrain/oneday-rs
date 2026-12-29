@@ -1,19 +1,19 @@
-// 轮询治理：页面不可见时自动停，恢复可见时立刻补一次。
+// 轮询治理：页面不可见时自动停，恢复可见时立刻补一次；
+// 另提供 useMarketPoll：按全站共享的市场时钟（open / lunch / closed）动态启停与调频。
 //
-// 为什么值得抽一个 composable：Review/Watchlist/HotRank/FundFlow 四个页面
-// 各自手写 `visibilitychange` 会抄出四份、且必然漏掉某一份——后台标签页
-// 里继续 5s 一次地打接口，纯粹在烧用户的电和服务器的 CPU。
-//
-// 语义（与 Live.vue 原有行为保持一致）：
-// - 启动：**立刻拉第一次**，然后按间隔继续。
+// 语义：
+// - 启动：默认**立刻拉第一次**，然后按间隔继续。
 // - 隐藏：停掉定时器；**不发**在途请求，也不补数据。
 // - 恢复：立刻拉一次，然后按原间隔继续。
-// - 卸载：一定要停，否则组件销毁后回调仍在跑（会打到已卸载的 ref 上）。
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+// - 卸载：一定要停，否则组件销毁后回调仍在跑。
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { phase, type MarketPhase } from './useMarketClock'
+
+export type PollInterval = number | null | (() => number | null)
 
 export interface PollOptions {
-  /** 间隔毫秒；可传函数以便按市场状态动态调整（返回新的间隔）。 */
-  interval: number | (() => number)
+  /** 间隔毫秒；可传函数以便按行情状态动态调整；返回 null 表示暂停定时器。 */
+  interval: PollInterval
   /** 定时器是递归 setTimeout 还是 setInterval。递归模式每次都重新排期，
    *  动态间隔场景必须用它（setInterval 无法改变周期）。 */
   mode?: 'timeout' | 'interval'
@@ -26,13 +26,26 @@ export interface PollOptions {
   immediate?: boolean
 }
 
-export function usePoll(fn: () => unknown | Promise<unknown>, opts: PollOptions) {
+export interface MarketPollOptions {
+  open: number
+  lunch: number
+  closed: number | null
+  stopOnError?: boolean
+  immediate?: boolean
+}
+
+function usePollInternal(fn: () => unknown | Promise<unknown>, opts: PollOptions, marketAware: boolean) {
   const running = ref(false)
   let timer: ReturnType<typeof setTimeout> | null = null
   let disposed = false
   let inFlight = false
+  let stopPhaseWatch: (() => void) | null = null
 
-  const gap = () => (typeof opts.interval === 'function' ? opts.interval() : opts.interval)
+  const gap = (): number | null => {
+    const raw = typeof opts.interval === 'function' ? opts.interval() : opts.interval
+    if (raw == null || !Number.isFinite(raw) || raw <= 0) return null
+    return raw
+  }
 
   function clear() {
     if (timer !== null) {
@@ -42,12 +55,16 @@ export function usePoll(fn: () => unknown | Promise<unknown>, opts: PollOptions)
     }
   }
 
-  async function tick() {
+  async function tick(allowPaused = false) {
     if (disposed || document.hidden || !running.value) return
-    // 在途守卫。`interval` 模式下 setInterval 不管上一轮有没有回来就继续响，
-    // 接口一慢（自选行情 5s 轮询碰上腾讯超时就是 20s）就会越叠越多，
-    // 旧响应晚到还会覆盖新数据。`kick()`（恢复可见）也可能撞上在途的那一轮。
-    // 跳过时**不** schedule：正在跑的那一轮结束时会自己续上，链子不会断。
+    const ms = gap()
+    // closed 且间隔为 null 时正常轮询不执行；仅首屏允许强制拉一次展示最后数据。
+    if (ms === null && !allowPaused) {
+      clear()
+      return
+    }
+    // 在途守卫：接口慢时避免请求越叠越多，旧响应覆盖新数据。
+    // 跳过时不 schedule：正在跑的那一轮结束时会自己续上。
     if (inFlight) return
     inFlight = true
     try {
@@ -67,13 +84,15 @@ export function usePoll(fn: () => unknown | Promise<unknown>, opts: PollOptions)
   function schedule() {
     clear()
     if (disposed || document.hidden || !running.value) return
+    const ms = gap()
+    if (ms === null) return
     timer =
       opts.mode === 'interval'
-        ? setInterval(tick, gap())
-        : setTimeout(tick, gap())
+        ? setInterval(tick, ms)
+        : setTimeout(tick, ms)
   }
 
-  /** 立即拉一次并重启排期（恢复可见时用）。 */
+  /** 立即拉一次并重启排期（恢复可见/进入交易时段时用）。 */
   async function kick() {
     if (disposed || !running.value) return
     await tick()
@@ -82,11 +101,12 @@ export function usePoll(fn: () => unknown | Promise<unknown>, opts: PollOptions)
   function start() {
     if (disposed || running.value) return
     running.value = true
-    // 必须立刻拉第一次：只 schedule() 的话首屏要空等一个完整间隔，
-    // 而 Review 的间隔是 indInterval()——它依赖 loadIndices 自己填的
-    // market_status，首次调用时 indMinute 还是 null → 返回 60s，
-    // 于是指数面板整整 60 秒空白（曾经真的发生过）。
-    if (opts.immediate === false) schedule()
+    // 首屏必须立刻拉一次，否则要空等一个完整间隔（past bug：indInterval 依赖首拉填的 market_status）。
+    if (opts.immediate === false) {
+      schedule()
+      return
+    }
+    if (gap() === null) void tick(true)
     else void kick()
   }
 
@@ -96,8 +116,13 @@ export function usePoll(fn: () => unknown | Promise<unknown>, opts: PollOptions)
   }
 
   function onVisibility() {
-    if (document.hidden) clear()
-    else if (running.value) kick()
+    if (document.hidden) {
+      clear()
+      return
+    }
+    if (!running.value) return
+    if (gap() === null) return
+    void kick()
   }
 
   onMounted(() => {
@@ -105,11 +130,52 @@ export function usePoll(fn: () => unknown | Promise<unknown>, opts: PollOptions)
     start()
   })
 
+  if (marketAware) {
+    stopPhaseWatch = watch(phase, () => {
+      if (disposed || !running.value) return
+      clear()
+      if (gap() === null) return
+      void tick()
+    })
+  }
+
   onBeforeUnmount(() => {
     disposed = true
     clear()
+    if (stopPhaseWatch) {
+      stopPhaseWatch()
+      stopPhaseWatch = null
+    }
     document.removeEventListener('visibilitychange', onVisibility)
   })
 
   return { running, start, stop, kick, reschedule: schedule }
+}
+
+export function usePoll(fn: () => unknown | Promise<unknown>, opts: PollOptions) {
+  return usePollInternal(fn, opts, false)
+}
+
+/**
+ * 市场时段感知轮询：open / lunch / closed 各自指定间隔，closed 传 null 表示收盘停止轮询
+ * （首屏仍会立即拉一次展示最后数据）。进入 open/lunch 自动立刻补一次并重排定时器；
+ * 页面隐藏暂停、恢复可见且当前处于可轮询时段时补一次。
+ */
+export function useMarketPoll(fn: () => unknown | Promise<unknown>, opts: MarketPollOptions) {
+  const interval = (): number | null => {
+    const p: MarketPhase = phase.value
+    if (p === 'open') return opts.open
+    if (p === 'lunch') return opts.lunch
+    return opts.closed
+  }
+  return usePollInternal(
+    fn,
+    {
+      interval,
+      mode: 'timeout',
+      stopOnError: opts.stopOnError,
+      immediate: opts.immediate,
+    },
+    true,
+  )
 }

@@ -6,7 +6,7 @@ import AlertCenter from './components/AlertCenter.vue'
 import KlineSwitchHost from './components/KlineSwitchHost.vue'
 import ThemePicker from './components/ThemePicker.vue'
 import { startAlertEngine } from './alerts/localAlerts'
-import { http } from './api'
+import { startMarketClock, stopMarketClock, useMarketClock } from './composables/useMarketClock'
 
 const route = useRoute()
 const router = useRouter()
@@ -142,19 +142,15 @@ function toggleFullscreen() {
 }
 
 const nowTime = ref('')
-const isTradingDay = ref<boolean | null>(null)
+const { phase, isTradingDay } = useMarketClock()
 let clockTimer: ReturnType<typeof setInterval> | null = null
 
-// A股盘面状态：交易日 9:15-11:30/13:00-15:00=交易，11:30-13:00=午休，其余/非交易日=休市。
-// 依赖 nowTime 的秒级 tick，确保边界自动切换。
+// A股盘面状态：统一来自 shared market clock（交易日 9:15-11:30/13:00-15:00=交易，
+// 11:30-13:00=午休，其余/非交易日=休市），不再由本页单独维护一套时间判断。
 const marketStatus = computed<'trading' | 'lunch' | 'closed' | null>(() => {
-  if (isTradingDay.value !== true) return isTradingDay.value === false ? 'closed' : null
-  void nowTime.value
-  const now = new Date()
-  const hm = now.getHours() * 100 + now.getMinutes()
-  if ((hm >= 915 && hm < 1130) || (hm >= 1300 && hm < 1500)) return 'trading'
-  if (hm >= 1130 && hm < 1300) return 'lunch'
-  return 'closed'
+  if (!isAdmin.value || isTradingDay.value === null) return null
+  if (phase.value === 'open') return 'trading'
+  return phase.value
 })
 
 const marketStatusLabel = computed(() => {
@@ -175,38 +171,12 @@ function updateClock() {
   nowTime.value = `${y}-${mo}-${d} ${h}:${m}:${s}`
 }
 
-async function fetchTradingDay() {
-  try {
-    const res = await http.get('/api/trading-day')
-    const data = res.data
-    if (typeof data?.is_trading_day === 'boolean') {
-      isTradingDay.value = data.is_trading_day
-    }
-  } catch {}
-}
-
-let tradingTimer: ReturnType<typeof setInterval> | null = null
-
-function stopTradingDayPoll() {
-  if (tradingTimer) clearInterval(tradingTimer)
-  tradingTimer = null
-}
-
-function startTradingDayPoll() {
-  if (tradingTimer) return
-  fetchTradingDay()
-  tradingTimer = setInterval(fetchTradingDay, 300_000)
-}
-
-// 交易日历需登录才能访问：仅在已登录时拉取并轮询，游客不发请求；退出登录立刻停止并清空角标。
+// 交易日历需登录才能访问：共享市场时钟仅在登录后启动；游客不发请求，退出登录立刻停止并清空状态。
 watch(
   isAdmin,
   (v) => {
-    if (v) startTradingDayPoll()
-    else {
-      stopTradingDayPoll()
-      isTradingDay.value = null
-    }
+    if (v) startMarketClock()
+    else stopMarketClock()
   },
   { immediate: true },
 )
@@ -227,7 +197,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer)
-  stopTradingDayPoll()
+  stopMarketClock()
   window.removeEventListener('resize', checkMobile)
 })
 </script>

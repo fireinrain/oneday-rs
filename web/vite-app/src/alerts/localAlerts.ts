@@ -14,11 +14,12 @@
  * 但两类提醒必须能分清：各自独立开关、异动文案带「盘口异动」前缀、
  * 同一时刻只让一条占用扬声器（预警优先，异动不打断预警）。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { limitPct } from '../utils/limitUp'
 import type { WatchlistQuote } from '../api'
 import { isAdmin } from '../auth'
+import { phase } from '../composables/useMarketClock'
 
 export type RuleType =
   | 'price_up'
@@ -261,7 +262,7 @@ export const toasts = ref<AlertEvent[]>([])
  * 与 toasts 分开：toast 会自己消失，这一条要等曲线回正才撤，且只在触发它的页面可见。
  */
 export const trendNotes = ref<Record<string, string>>({})
-export const marketStatus = ref<'open' | 'lunch' | 'closed'>(cnMarketStatus())
+export const marketStatus = computed(() => phase.value)
 export const scanning = ref(false)
 export const lastScanAt = ref<number | null>(null)
 export const scanNote = ref('')
@@ -1276,13 +1277,11 @@ export async function scan(force = false) {
     scanNote.value = '需要管理员登录'
     return { rules: enabled.length, checked: 0, fired: 0, skipped: 'guest' as const }
   }
-  if (!force && !inAlertWindow()) {
-    marketStatus.value = cnMarketStatus()
-    scanNote.value = marketStatus.value === 'lunch' ? '午间休市' : '非交易时段'
+  if (!force && phase.value !== 'open') {
+    scanNote.value = phase.value === 'lunch' ? '午间休市' : '非交易时段'
     return { rules: enabled.length, checked: 0, fired: 0, skipped: 'window' as const }
   }
   if (!force && !holdsLease()) {
-    marketStatus.value = cnMarketStatus()
     scanNote.value = '其他标签页正在判定'
     return { rules: enabled.length, checked: 0, fired: 0, skipped: 'other-tab' as const }
   }
@@ -1295,7 +1294,6 @@ export async function scan(force = false) {
   try {
     const codes = [...new Set(enabled.map((r) => r.code))]
     const res = await api.watchlistQuote(codes)
-    marketStatus.value = res.market_status
     const quotes = (res.quotes || {}) as Record<string, Quote>
 
     // 休市日腾讯返回的是上一交易日的数据：`time` 不是今天就直接跳过，
@@ -1406,6 +1404,33 @@ export async function scan(force = false) {
 
 let engineStarted = false
 let timer: ReturnType<typeof setInterval> | null = null
+let stopPhaseWatch: (() => void) | null = null
+
+function startAlertTimer(): void {
+  if (timer !== null) return
+  timer = setInterval(() => {
+    if (document.hidden || phase.value !== 'open') return
+    void scan()
+  }, TICK_MS)
+}
+
+function stopAlertTimer(): void {
+  if (timer !== null) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+function onAlertVisibility(): void {
+  if (document.hidden) {
+    stopAlertTimer()
+    return
+  }
+  if (phase.value === 'open') {
+    startAlertTimer()
+    void scan()
+  }
+}
 
 /** App.vue 只调一次；重复调用无副作用 */
 export function startAlertEngine(): void {
@@ -1419,19 +1444,33 @@ export function startAlertEngine(): void {
     else if (e.key === EVENTS_KEY) events.value = loadEvents()
     else if (e.key === SETTINGS_KEY) settings.value = loadSettings()
   })
-  // 切回页面立刻补一轮：后台标签页的定时器会被浏览器降到 1 分钟一次
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) void scan()
-  })
-  timer = setInterval(() => {
-    if (document.hidden) return
-    void scan()
-  }, TICK_MS)
+  document.addEventListener('visibilitychange', onAlertVisibility)
+  // 定时器由市场时钟 phase 驱动：仅 open 时段每 5s 扫描；午休/收盘停止，
+  // 避免休市时空转；进入开盘时段自动恢复并立刻补一轮。
+  stopPhaseWatch = watch(
+    phase,
+    (p) => {
+      if (p === 'open') {
+        startAlertTimer()
+        if (!document.hidden) void scan()
+      } else {
+        stopAlertTimer()
+        if (enabledRuleCount.value > 0) {
+          scanNote.value = p === 'lunch' ? '午间休市' : '非交易时段'
+        }
+      }
+    },
+    { immediate: true },
+  )
 }
 
 export function stopAlertEngine(): void {
-  if (timer) clearInterval(timer)
-  timer = null
+  stopAlertTimer()
+  if (stopPhaseWatch) {
+    stopPhaseWatch()
+    stopPhaseWatch = null
+  }
+  document.removeEventListener('visibilitychange', onAlertVisibility)
   engineStarted = false
 }
 

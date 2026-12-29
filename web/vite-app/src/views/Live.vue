@@ -4,7 +4,8 @@ import { api, type ChangeItem, type TelegraphItem, type YesterdayZtItem, type Zt
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import EChart from '../components/EChart.vue'
-import { usePoll } from '../composables/usePoll'
+import { useMarketPoll } from '../composables/usePoll'
+import { useMarketClock } from '../composables/useMarketClock'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import {
   previewChange,
@@ -100,7 +101,8 @@ function saveChType(type: string, items: ChangeItem[]): void {
   writeChCache(store)
 }
 
-const status = ref<'open' | 'lunch' | 'closed'>('closed')
+const { phase } = useMarketClock()
+const status = computed(() => phase.value)
 const updatedAt = ref('')
 
 // ---- 财联社电报 ----
@@ -166,7 +168,6 @@ async function refreshTelegraph(append = false) {
   tgLoading.value = true
   try {
     const r = await api.liveTelegraph(tgTab.value, append ? tgCursor.value ?? undefined : undefined)
-    status.value = r.n as any
     const data = r.items || []
     const mapped = data.map((it) => {
       const isNew = !tgFresh && !tgSeen.has(it.id)
@@ -199,7 +200,6 @@ async function refreshChanges() {
       chSeen.clear()
     }
     const r = await api.liveChanges(chType.value, 1000)
-    status.value = r.n as any
     const firstLoad = chItems.value.length === 0 && chSeen.size === 0
     const byKey = new Map<string, ChangeItem>()
     // 先铺底已有/缓存数据，再用本轮接口覆盖，保证 9:25~15:00 的历史不会被顶掉
@@ -241,7 +241,6 @@ async function refreshYesterday() {
   yzLoading.value = true
   try {
     const r = await api.liveYesterdayZt()
-    status.value = r.n as any
     if (yzMode.value === 'today') {
       yzDate.value = r.date
       yzItems.value = r.items || []
@@ -301,35 +300,15 @@ function pickSeriesPoint(idx: number) {
 
 async function refreshAll() {
   await Promise.allSettled([refreshTelegraph(), refreshChanges(), refreshYesterday()])
-  maybePoll()
 }
 
-// ---- 轮询管理（盘中 15s/5s/60s，收盘/隐藏自动停） ----
-// 三个周期不同的独立轮询，每个都交给 usePoll：页面隐藏自动停、
-// 恢复可见各自立刻补一次。原先这里是手写的 timers[] + 手写 visibilitychange，
-// 与其它页面的行为各写各的，容易出现「这个页面忘了停」。
+// ---- 轮询管理（基于共享市场时钟：盘中快、午休降频、收盘停止） ----
 // immediate:false —— refreshAll() 已经在 onMounted 里把这三个都拉过一次，
-// 让 usePoll 再首拉会重复打一遍接口。这里只接管后续轮询。
-const pTelegraph = usePoll(refreshTelegraph, { interval: 15000, mode: 'interval', immediate: false })
-const pChanges = usePoll(refreshChanges, { interval: 5000, mode: 'interval', immediate: false })
-const pYesterday = usePoll(refreshYesterday, { interval: 60000, mode: 'interval', immediate: false })
-
-function stopPolling() {
-  pTelegraph.stop()
-  pChanges.stop()
-  pYesterday.stop()
-}
-
-function startPolling() {
-  pTelegraph.start()
-  pChanges.start()
-  pYesterday.start()
-}
-
-function maybePoll() {
-  if (status.value === 'closed') stopPolling()
-  else if (!pChanges.running.value) startPolling()
-}
+// 避免 useMarketPoll 再首拉重复打接口；之后由共享 phase 自动启停/调频。
+useMarketPoll(refreshTelegraph, { open: 15000, lunch: 60000, closed: null, immediate: false })
+useMarketPoll(refreshChanges, { open: 5000, lunch: 30000, closed: null, immediate: false })
+// 昨日涨停表现属日级数据，盘后不再需要秒级刷新，统一 5min 低频即可。
+useMarketPoll(refreshYesterday, { open: 300000, lunch: 300000, closed: 300000, immediate: false })
 
 async function switchTab(key: string) {
   if (key === tgTab.value) return
@@ -487,7 +466,7 @@ onMounted(async () => {
     chSeen.clear()
     for (const it of cached) chSeen.add(`${it.time}_${it.code}`)
   }
-  await refreshAll() // 里面已含 maybePoll()，不要再调一次
+  await refreshAll()
 })
 </script>
 

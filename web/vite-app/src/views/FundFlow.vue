@@ -17,7 +17,8 @@ import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import { isAdmin } from '../auth'
 import { usePalette } from '../theme'
-import { usePoll } from '../composables/usePoll'
+import { useMarketPoll, usePoll } from '../composables/usePoll'
+import { useMarketClock } from '../composables/useMarketClock'
 import { useLatest } from '../composables/useLatest'
 import { marketTrendAlert, trendNoteOf, clearTrendNotes, type TrendPing } from '../alerts/localAlerts'
 import { curveSlope, slopeFalling, slopeStrength } from '../alerts/slope'
@@ -330,26 +331,18 @@ watch(histDays, () => loadHistory())
 
 onMounted(() => {
   loadAll()
-  // 盘中每分钟刷新一次成交额排行，权重变动较少用较慢频率
-  usePoll(loadMarketAmount, { interval: 60000, mode: 'timeout' })
-  usePoll(loadCyb, { interval: 300000, mode: 'timeout' })
 })
 
 const rt = ref<FFRealtime | null>(null)
 const rtErr = ref('')
 
-const rtStatus = computed(() => rt.value?.market_status ?? 'closed')
+const { phase } = useMarketClock()
+const rtStatus = computed(() => phase.value)
 const rtStatusLabel = computed(() => (rtStatus.value === 'open' ? '交易中' : rtStatus.value === 'lunch' ? '午休' : '已收盘'))
 const rtTime = computed(() => {
   const rows = rt.value?.rows || []
   return rows.length ? rows[rows.length - 1].time.replace('-', '/') : ''
 })
-
-function rtInterval() {
-  if (rtStatus.value === 'open') return 10000
-  if (rtStatus.value === 'lunch') return 30000
-  return 60000
-}
 
 async function loadRealtime() {
   try {
@@ -402,9 +395,11 @@ function checkFundTrend() {
   marketTrendAlert('fund', pings)
 }
 
-// 动态间隔（盘中快、收盘慢）必须用递归 setTimeout，setInterval 改不了周期；
-// usePoll 顺带把「页面隐藏停轮询」也做了。
-usePoll(loadRealtime, { interval: rtInterval, mode: 'timeout' })
+// 盘中快、午休降频、收盘停止；页面隐藏暂停、恢复可见补一次。
+// loadAll 首载已拉过成交额/创业板权重，immediate:false 避免重复请求。
+useMarketPoll(loadMarketAmount, { open: 60000, lunch: 300000, closed: null, immediate: false })
+useMarketPoll(loadCyb, { open: 300000, lunch: 900000, closed: null, immediate: false })
+useMarketPoll(loadRealtime, { open: 10000, lunch: 30000, closed: null })
 
 // ---------------------------------------------------------------- 市场情绪指数
 // 数据源：AShareHub 公开页内嵌的 sent_idx（J 值日序列），后端抓取并缓存 10 分钟。
