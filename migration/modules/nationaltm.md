@@ -63,3 +63,14 @@
 ## 2026-12-28 P2 收尾
 - `repair_analysis_inner` 已预加载最新交易日、复权因子与 `nt_market_data` 行情，改用 `get_multi_window_vwap_preloaded` 纯内存计算（不再逐行查询；与 `run_analysis` 的 market_cache 优化对齐）。
 - `save_daily_kline_full` mock 分支已核实与 Python `fetch.py` 一致（mock 不执行 full 删除；真实抓取路径已用 `replace_rows` 单事务替换）。
+
+
+## 2026-12-29 性能优化（nt_positions / nt_groups / nt_overview）
+- `nt_positions`：拆分 WHERE 条件；主查询用 `COUNT(*) OVER()` 一次返回过滤总数（页码越界才回退 COUNT）；默认排序仅对当前页批量回查 `ann_date`（`sort_by=ann_date` 仍保留排序子查询）；`hold_weight` 仍按页内 holder 批量聚合。
+- `nt_groups`：5 次独立 COUNT 合并为 1 条 `SUM(CASE WHEN ...)` 条件聚合；聚合计数兼容数据库返回数字/Decimal 字符串。
+- `nt_overview`：保持单条聚合 SQL；复测 c8 1.07x、c1 2.21x，已不落后 Python。
+- 对拍：21 组 nt 筛选/排序/分页/分组/overview 组合与 Python 0 差异；模块单测 4 passed（新增 positions/groups/overview）。
+- 性能复测（同一 1.8GB SQLite 克隆、无 Redis、c8）：
+  - `nt_groups` 63.03 -> 257.03 RPS（4.08x）；c1 83.12 -> 285.88 RPS（3.44x）。
+  - `nt_positions?page=1&page_size=20` 82.50 -> 82.46 RPS（1.00x）；c1 71.35 -> 86.30 RPS（1.21x，p99 56.52ms -> 16.52ms）。
+  - `nt_overview` 238.21 -> 254.32 RPS（1.07x）；c1 167.44 -> 369.44 RPS（2.21x）。

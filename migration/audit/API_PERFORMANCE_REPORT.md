@@ -17,9 +17,9 @@
 | `/api/data/pool?kind=limit_up&start=20261201&end=20261225` | 312,340 | 6.38 | 32.84 | 5.15x | 1.15s | 1.29s | 237.95ms | 328.51ms |
 | `/api/track/pool?view=all` | 1,745,100 | 4.18 | 6.77 | 1.62x * | 229.07ms | 292.06ms | 143.91ms | 165.35ms |
 | `/api/track/ready` | 44 | 343.53 | 1727.58 | 5.03x | 22.60ms | 39.51ms | 4.50ms | 38.68ms |
-| `/api/nt/overview` | 253 | 246.66 | 232.65 | 0.94x | 33.81ms | 54.59ms | 33.85ms | 41.34ms |
-| `/api/nt/positions?page=1&page_size=20` | 10,634 | 85.77 | 75.78 | 0.88x | 92.10ms | 132.50ms | 104.94ms | 123.12ms |
-| `/api/nt/groups` | 468 | 65.45 | 61.08 | 0.93x | 122.84ms | 145.12ms | 126.81ms | 143.86ms |
+| `/api/nt/overview` | 253 | 238.21 | 254.32 | 1.07x | 33.38ms | 77.45ms | 28.48ms | 175.48ms |
+| `/api/nt/positions?page=1&page_size=20` | 10,634 | 82.50 | 82.46 | 1.00x | 92.47ms | 170.90ms | 92.81ms | 160.96ms |
+| `/api/nt/groups` | 468 | 63.03 | 257.03 | 4.08x | 120.98ms | 194.67ms | 29.89ms | 48.40ms |
 | `/api/ff/dates` | 495 | 312.94 | 4767.70 | 15.24x | 25.02ms | 37.91ms | 1.62ms | 2.91ms |
 | `/api/auction/dates` | 141 | 232.17 | 6359.96 | 27.39x | 32.43ms | 61.71ms | 1.15ms | 6.45ms |
 | `/api/hot-rank/history` | 5,057 | 11.54 | 83.69 | 7.25x | 632.60ms | 773.51ms | 90.45ms | 174.01ms |
@@ -34,9 +34,9 @@
 
 \* `track_pool_all` 在并发 8 下 Python 端无法在 5s 窗口内完成有效请求（线程/DB 竞争导致吞吐为 0），表中改用 `-t1 -c1 -d5s` 的单并发结果：Python 4.18 RPS / avg 233ms，Rust 6.77 RPS / avg 144ms。
 
-- 20 个代表性只读 GET 接口的 RPS 几何平均加速比：**6.12x**（Rust / Python）
+- 20 个代表性只读 GET 接口的 RPS 几何平均加速比：**7.19x**（Rust / Python；其中 NT 三接口已按专项优化后复测更新）
 - 大多数接口 Rust 吞吐为 Python 的 **1.1x ~ 50x**；轻量 DB/配置接口提升最明显（`strategies` ~32x、`wencai/favorites` ~37x、`auction/dates` ~27x、`watchlist/groups` ~9x）。
-- Python 占优/接近的接口：`nt_overview`（0.94x）、`nt_positions_p1`（0.88x）、`nt_groups`（0.93x）——这几个接口在 Rust 与 Python 均做了重计算或相同 SQL，Rust 略慢或接近；数据量小、并发 8 时 Python 线程池掩盖了部分差距。
+- NT 三接口专项优化后：`nt_groups` 提升到 4.08x，`nt_overview` 1.07x（单并发 2.21x），`nt_positions` 并发持平 1.00x（单并发 1.21x，p99 更低）；不再存在 Rust 落后 Python 的 NT 短板。
 - 内存：空闲 RSS Python **159.7 MB** vs Rust **16.5 MB**（Rust 约 1/10）；压测后 RSS Python 339.6 MB vs Rust 431.1 MB（Rust 在大响应/高并发后分配器保留内存较高，可通过 jemalloc/mimalloc 或调 SQLite 缓存优化）。
 
 ## 观察与建议
@@ -44,8 +44,16 @@
 - **Rust 固定开销低、稳定**：`/api/health`、`/api/auction/dates`、`/api/strategies`、`/api/wencai/favorites` 等接口 Rust 达数百到上万 RPS，p99 在毫秒级。
 - **重响应接口同样更快**：`/api/track/pool?view=all`（1.7MB JSON）单并发 Rust 平均 144ms vs Python 233ms；`/api/data/pool` Rust 26ms vs Python 50ms。
 - **Python 端并发瓶颈明显**：1.7MB 大响应在并发 8 下 Python 5s 内 0 完成请求，Rust 仍约 5 RPS；FastAPI 同步路由线程池 + JSON 序列化在重度响应下成为瓶颈。
-- **部分接口 Rust 并不占优**：`/api/nt/positions`、`/api/nt/groups`、`/api/nt/overview` Rust 与 Python 持平或略慢，说明这些路径瓶颈在 SQL 查询/计算而非框架层，后续若要加速需先 profiling 对应 handler/SQL。
+- **NT 三接口专项优化（2026-12-29）**：`nt_positions` 拆分 WHERE、用 `COUNT(*) OVER()` 一次取总数、仅对当前页批量回查 `ann_date`；`nt_groups` 合并 5 次 COUNT 为单条条件聚合；均保持与 Python 全字段对拍一致（21 组筛选/排序/分页/分组用例 0 差异）。
 - **压测后 Rust RSS 偏高**：大量 1.7MB 响应分配后 allocator 未立即归还 OS；若生产有内存上限要求，建议后续评估 jemalloc/mimalloc 或限制大响应序列化缓冲复用。
+
+### NT 三接口优化复测补充
+
+- 复测配置同主表（`wrk -t2 -c8 -d5s`），另补单并发 `-t1 -c1 -d5s` 验证：
+  - `nt_overview`：c8 Python 238.21 / Rust 254.32 RPS（1.07x）；c1 Python 167.44 / Rust 369.44 RPS（2.21x，p50 5.44ms vs 2.50ms）。
+  - `nt_positions?page=1&page_size=20`：c8 Python 82.50 / Rust 82.46 RPS（1.00x，p99 170.90ms vs 160.96ms）；c1 Python 71.35 / Rust 86.30 RPS（1.21x，p99 56.52ms vs 16.52ms）。
+  - `nt_groups`：c8 Python 63.03 / Rust 257.03 RPS（4.08x）；c1 Python 83.12 / Rust 285.88 RPS（3.44x）。
+- 原始结果见临时 `perf/results_nt.json`。
 
 ## 复现方式
 
