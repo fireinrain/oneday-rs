@@ -43,7 +43,8 @@ fn truthy(v: Option<&Value>) -> bool {
 
 pub type ValidationProgress = dyn Fn(&str, usize, usize) + Send + Sync;
 
-pub const VALIDATION_VERSION: i64 = 2;
+pub const VALIDATION_VERSION: i64 = 3;
+const VALIDATION_RECENT_ZT_DAYS: i64 = 30;
 const VALIDATION_DEFAULT_MAX: i64 = 120;
 const VALIDATION_MAX_CAP: i64 = 240;
 const VALIDATION_FAIL_COOLDOWN_SEC: u64 = 600;
@@ -107,13 +108,39 @@ fn validation_method() -> Value {
             "T 日 9:25 信号产生后不以竞价成交价回填买入，按 T 日收盘价入场",
             "严格 T+1：T+1 日收盘价卖出，成本用 strategy/execution.py 同一套费率",
             "剔除不可交易/一字涨停买不进/一字跌停卖不出/缺日线样本",
+            "样本池：只处理最近 30 个自然日内（以涨停池最新日期为终点）有过涨停的股票，其余不处理；同板/行业/相对强度等截面基准也只在样本池内计算",
         ],
     })
 }
 
-fn empty_validation() -> Value {
+fn default_universe_info() -> Value {
+    json!({
+        "rule": format!("只处理最近 {VALIDATION_RECENT_ZT_DAYS} 个自然日内有涨停的股票"),
+        "lookback_days": VALIDATION_RECENT_ZT_DAYS,
+        "latest_limit_up_date": null,
+        "window_start": null,
+        "codes": 0,
+    })
+}
+
+/// 历史验证样本池：最近 30 个自然日内（以涨停池最新日期为终点）有涨停的股票。
+async fn validation_universe(state: &AppState) -> AppResult<(Value, HashSet<String>)> {
+    let (latest, start, codes) =
+        astore::recent_limit_up_codes(state, VALIDATION_RECENT_ZT_DAYS).await?;
+    let info = json!({
+        "rule": format!("只处理最近 {VALIDATION_RECENT_ZT_DAYS} 个自然日内有涨停的股票"),
+        "lookback_days": VALIDATION_RECENT_ZT_DAYS,
+        "latest_limit_up_date": if latest.is_empty() { Value::Null } else { Value::from(latest) },
+        "window_start": if start.is_empty() { Value::Null } else { Value::from(start) },
+        "codes": codes.len(),
+    });
+    Ok((info, codes.into_iter().collect()))
+}
+
+fn empty_validation_with(universe: Value) -> Value {
     let mut out = Map::new();
     out.insert("method".into(), validation_method());
+    out.insert("universe".into(), universe);
     out.insert("dates".into(), json!([]));
     out.insert("used_dates".into(), json!([]));
     out.insert("snapshots_total".into(), json!(0));
@@ -122,6 +149,14 @@ fn empty_validation() -> Value {
         out.insert(k, v);
     }
     Value::Object(out)
+}
+
+async fn empty_validation(state: &AppState) -> Value {
+    let universe = match validation_universe(state).await {
+        Ok((info, _)) => info,
+        Err(_) => default_universe_info(),
+    };
+    empty_validation_with(universe)
 }
 
 fn job_public(st: Option<&JobState>) -> Value {
@@ -200,9 +235,12 @@ pub async fn validation_data_sig(state: &AppState) -> AppResult<String> {
     };
     let kline_dates = astore::get_kline_dates(state, Some(1)).await?;
     let kline_latest = kline_dates.last().cloned().unwrap_or_default();
+    let (zt_latest, _zt_start, zt_codes) =
+        astore::recent_limit_up_codes(state, VALIDATION_RECENT_ZT_DAYS).await?;
     Ok(format!(
-        "v{VALIDATION_VERSION}:{}:{first}:{latest}:{latest_rows}:{kline_latest}",
-        all_dates.len()
+        "v{VALIDATION_VERSION}:{}:{first}:{latest}:{latest_rows}:{kline_latest}:zt{VALIDATION_RECENT_ZT_DAYS}:{zt_latest}:{}",
+        all_dates.len(),
+        zt_codes.len()
     ))
 }
 
@@ -233,11 +271,31 @@ pub async fn compute_validation(
     dates.sort();
     dates.dedup();
     if dates.is_empty() {
-        return Ok(empty_validation());
+        return Ok(empty_validation(state).await);
     }
     p("preparing", 0, dates.len());
 
-    let codes = astore::call_auction_codes_for_dates(state, &dates).await?;
+    let (universe_info, universe) = validation_universe(state).await?;
+    if universe.is_empty() {
+        let latest = universe_info
+            .get("latest_limit_up_date")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        tracing::info!(
+            "竞价历史验证：最近 {} 个自然日内（涨停池最新 {latest}）无涨停股，跳过计算",
+            VALIDATION_RECENT_ZT_DAYS
+        );
+        let mut out = empty_validation_with(universe_info);
+        if let Value::Object(m) = &mut out {
+            m.insert("dates".into(), json!(dates));
+        }
+        return Ok(out);
+    }
+    let all_codes = astore::call_auction_codes_for_dates(state, &dates).await?;
+    let codes: Vec<String> = all_codes
+        .into_iter()
+        .filter(|c| universe.contains(c))
+        .collect();
     let industry_map = {
         let mut m = HashMap::new();
         if !codes.is_empty() {
@@ -297,6 +355,7 @@ pub async fn compute_validation(
     let mut counted: Map<String, Value> = Map::from_iter(
         [
             "snapshot_rows",
+            "not_recent_zt",
             "no_score",
             "not_rankable",
             "not_tradable",
@@ -320,8 +379,23 @@ pub async fn compute_validation(
 
     for (idx, d) in dates.iter().enumerate() {
         let day_res: AppResult<()> = async {
-            let cur = astore::call_auction_rows(state, d).await?;
-            bump(&mut counted, "snapshot_rows", cur.len() as i64);
+            let cur_all = astore::call_auction_rows(state, d).await?;
+            let snapshot_rows = cur_all.len() as i64;
+            bump(&mut counted, "snapshot_rows", snapshot_rows);
+            let cur: Vec<RowMap> = cur_all
+                .into_iter()
+                .filter(|r| {
+                    r.get("code")
+                        .and_then(Value::as_str)
+                        .map(|c| universe.contains(c))
+                        .unwrap_or(false)
+                })
+                .collect();
+            bump(
+                &mut counted,
+                "not_recent_zt",
+                snapshot_rows - cur.len() as i64,
+            );
             if cur.is_empty() {
                 return Ok(());
             }
@@ -331,7 +405,16 @@ pub async fn compute_validation(
                 return Ok(());
             };
             let hist_days = aqs::history_days(&all_dates, d, 5);
-            let hist = astore::call_auction_rows_for_dates(state, &hist_days).await?;
+            let hist: Vec<RowMap> = astore::call_auction_rows_for_dates(state, &hist_days)
+                .await?
+                .into_iter()
+                .filter(|r| {
+                    r.get("code")
+                        .and_then(Value::as_str)
+                        .map(|c| universe.contains(c))
+                        .unwrap_or(false)
+                })
+                .collect();
             let (prev_date, prev_map, sum5) = {
                 let prev_date = hist_days.first().cloned();
                 let mut prev_map: HashMap<String, RowMap> = HashMap::new();
@@ -488,6 +571,7 @@ pub async fn compute_validation(
     let summary = validation_summary(&rows);
     let mut out = Map::new();
     out.insert("method".into(), validation_method());
+    out.insert("universe".into(), universe_info);
     out.insert("dates".into(), json!(dates));
     out.insert("used_dates".into(), json!(used));
     out.insert(
@@ -746,7 +830,7 @@ pub async fn validation(state: &AppState, max_dates: i64) -> AppResult<Value> {
             }
         }
     }
-    let mut data = empty_validation();
+    let mut data = empty_validation(state).await;
     if let Value::Object(m) = &mut data {
         m.insert("ready".into(), json!(false));
         m.insert("computed_at".into(), Value::Null);
@@ -807,6 +891,22 @@ mod tests {
         .unwrap();
     }
 
+    async fn seed_limit_up(state: &AppState, date: &str, codes: &[&str]) {
+        let rows: Vec<RowMap> = codes
+            .iter()
+            .map(|code| {
+                let mut row = RowMap::new();
+                row.insert("date".into(), json!(date));
+                row.insert("code".into(), json!(code));
+                row.insert("name".into(), json!("测试"));
+                row
+            })
+            .collect();
+        crate::store::save_pool(&state.db, "limit_up_pool", &rows, &["date", "code"])
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn normalize_caps_and_defaults() {
         assert_eq!(normalize_max_dates(0), 120);
@@ -832,7 +932,7 @@ mod tests {
         astore::save_call_auction_validation(
             &state,
             120,
-            2,
+            VALIDATION_VERSION,
             "2026-12-28T10:00:00+08:00",
             &sig,
             &json!({"dates": ["20260105"], "marker": "old"}).to_string(),
@@ -842,7 +942,7 @@ mod tests {
         astore::save_call_auction_validation(
             &state,
             120,
-            2,
+            VALIDATION_VERSION,
             "2026-12-28T11:00:00+08:00",
             &sig,
             &json!({"dates": ["20260105"], "marker": "new"}).to_string(),
@@ -856,11 +956,11 @@ mod tests {
         assert_eq!(out["computed_at"], "2026-12-28T11:00:00+08:00");
         assert_eq!(out["job"]["status"], "idle");
 
-        // 旧版本缓存不可用
+        // 旧版本缓存不可用（当前版本 3，旧 v2 缓存自动失效）
         astore::save_call_auction_validation(
             &state,
             120,
-            1,
+            VALIDATION_VERSION - 1,
             "2026-12-28T11:00:00+08:00",
             &sig,
             &json!({"marker": "legacy"}).to_string(),
@@ -871,11 +971,11 @@ mod tests {
         assert_eq!(old["ready"], false);
         assert_eq!(old["stale"], true);
 
-        // 恢复 v2 后，同日快照行数变化导致 stale（旧结果仍可读）
+        // 恢复当前版本后，同日快照行数变化导致 stale（旧结果仍可读）
         astore::save_call_auction_validation(
             &state,
             120,
-            2,
+            VALIDATION_VERSION,
             "2026-12-28T11:00:00+08:00",
             &sig,
             &json!({"marker": "cached"}).to_string(),
@@ -907,6 +1007,7 @@ mod tests {
         )
         .await
         .unwrap();
+        seed_limit_up(&state, "20260105", &["600000"]).await;
         seed_snapshot(&state, "20260105", "600000").await;
         seed_snapshot(&state, "20260105", "920001").await;
         seed_snapshot(&state, "20260106", "600000").await;
@@ -964,6 +1065,7 @@ mod tests {
         let _g = VALIDATION_LOCK.lock().await;
         reset_validation_runtime();
         let state = test_state("job").await;
+        seed_limit_up(&state, "20260105", &["600000"]).await;
         seed_snapshot(&state, "20260105", "600000").await;
 
         let first = start_validation_job(&state, 120, true, "manual")
@@ -1005,7 +1107,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row["engine_version"], 2);
+        assert_eq!(row["engine_version"], VALIDATION_VERSION);
         assert_eq!(
             row["data_sig"].as_str().unwrap(),
             validation_data_sig(&state).await.unwrap()
@@ -1043,6 +1145,72 @@ mod tests {
         }
         assert_eq!(st2["status"], "done", "{st2}");
         assert!(last_failure_elapsed().is_none());
+        reset_validation_runtime();
+    }
+    #[tokio::test]
+    async fn recent_limit_up_window_and_empty_pool_match_source() {
+        let state = test_state("zt-window").await;
+        let (latest, start, codes) = astore::recent_limit_up_codes(&state, 30).await.unwrap();
+        assert_eq!(latest, "");
+        assert_eq!(start, "");
+        assert!(codes.is_empty());
+
+        seed_limit_up(&state, "20260105", &["600000"]).await;
+        seed_limit_up(&state, "20251207", &["000001"]).await; // 第 30 天（含）
+        seed_limit_up(&state, "20251206", &["000002"]).await; // 第 31 天（不含）
+        seed_limit_up(&state, "20260105", &["830799"]).await; // 北交所过滤
+        let (latest, start, codes) = astore::recent_limit_up_codes(&state, 30).await.unwrap();
+        assert_eq!(latest, "20260105");
+        assert_eq!(start, "20251207");
+        assert_eq!(codes, vec!["000001".to_string(), "600000".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn only_recent_limit_up_codes_are_processed() {
+        let _g = VALIDATION_LOCK.lock().await;
+        reset_validation_runtime();
+        let state = test_state("zt-universe").await;
+        crate::store::save_trade_calendar(
+            &state.db,
+            &[
+                "20260105".to_string(),
+                "20260106".to_string(),
+                "20260107".to_string(),
+            ],
+            1,
+        )
+        .await
+        .unwrap();
+        seed_limit_up(&state, "20260105", &["600000"]).await;
+        seed_limit_up(&state, "20250602", &["000001"]).await;
+        for code in ["600000", "000001"] {
+            seed_snapshot(&state, "20260105", code).await;
+            seed_snapshot(&state, "20260106", code).await;
+        }
+        let mut krows: Vec<RowMap> = Vec::new();
+        for code in ["600000", "000001"] {
+            for d in ["20260105", "20260106", "20260107"] {
+                krows.push(
+                    serde_json::from_value(json!({
+                        "code": code, "date": d, "open": 10.0, "high": 10.5,
+                        "low": 9.9, "close": 10.3, "volume": 100.0, "amount": 1030.0
+                    }))
+                    .unwrap(),
+                );
+            }
+        }
+        crate::store::save_daily_kline(&state.db, &krows)
+            .await
+            .unwrap();
+        let out = compute_validation(&state, 120, None).await.unwrap();
+        assert_eq!(out["universe"]["latest_limit_up_date"], "20260105");
+        assert_eq!(out["universe"]["codes"], 1);
+        assert_eq!(
+            out["universe"]["rule"],
+            "只处理最近 30 个自然日内有涨停的股票"
+        );
+        assert_eq!(out["snapshots_total"], 4);
+        assert_eq!(out["excluded"]["not_recent_zt"], 2);
         reset_validation_runtime();
     }
 }

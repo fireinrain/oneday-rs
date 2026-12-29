@@ -1391,7 +1391,7 @@ pub fn validation_summary(rows: &[RowMap]) -> RowMap {
         ));
     }
     notes.push("权重为文档中的第一版研究假设，未用本验证结果拟合，避免过拟合".into());
-    notes.push("竞价价已是 9:25 撮合结果：验证按 T 日开盘价买入（涨停开/一字板视为买不进），T+1 卖出并扣除交易成本".into());
+    notes.push("竞价价已是 9:25 撮合结果：验证不以竞价成交价回填买入，按 T 日收盘价入场（T 日一字涨停视为买不进），T+1 收盘卖出并扣除交易成本".into());
     let mut out = Map::new();
     out.insert("days".into(), json!(days));
     out.insert("samples".into(), json!(valid.len()));

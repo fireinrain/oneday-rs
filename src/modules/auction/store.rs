@@ -384,6 +384,38 @@ pub async fn call_auction_codes_for_dates(
     Ok(crate::codes::drop_bj_codes(codes))
 }
 
+/// 最近 N 个自然日内（含最新涨停日）出现过涨停的代码，去重升序。
+///
+/// 返回 `(最新涨停日, 窗口起始日, codes)`。窗口以 `limit_up_pool` 的最新日期为终点，
+/// 不依赖系统时钟；北交所/空代码/重复代码经 `drop_bj_codes` 统一过滤。
+pub async fn recent_limit_up_codes(
+    state: &AppState,
+    days: i64,
+) -> AppResult<(String, String, Vec<String>)> {
+    let n = days.max(1);
+    let latest = db::fetch_scalar_str(&state.db, "SELECT MAX(date) FROM limit_up_pool", &[])
+        .await?
+        .unwrap_or_default();
+    if latest.is_empty() {
+        return Ok((String::new(), String::new(), Vec::new()));
+    }
+    let Ok(latest_date) = chrono::NaiveDate::parse_from_str(&latest, "%Y%m%d") else {
+        return Ok((latest, String::new(), Vec::new()));
+    };
+    let start = crate::time::fmt_ymd(&(latest_date - chrono::Duration::days(n - 1)));
+    let rows = db::fetch_all(
+        &state.db,
+        "SELECT DISTINCT code FROM limit_up_pool WHERE date >= ? AND date <= ? ORDER BY code",
+        &[DbVal::text(start.clone()), DbVal::text(latest.clone())],
+    )
+    .await?;
+    let codes: Vec<String> = rows
+        .into_iter()
+        .filter_map(|r| r.get("code").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    Ok((latest, start, crate::codes::drop_bj_codes(codes)))
+}
+
 /// 某日快照原始行数（判定同日重抓数据是否变化）。
 pub async fn call_auction_count_by_date(state: &AppState, date: &str) -> AppResult<i64> {
     if date.is_empty() {

@@ -128,7 +128,8 @@ function emptyGroup(): AuctionValidationGroup {
 const excludedText = computed(() => {
   const e = data.value?.excluded ?? {}
   const labels: Record<string, string> = {
-    snapshot_rows: '快照行', used: '入样', no_score: '无得分',
+    snapshot_rows: '快照行', not_recent_zt: '非近30日涨停股', used: '入样',
+    no_score: '无得分',
     not_rankable: '覆盖不足', not_tradable: '不可交易',
     no_next_trading_day: '无次日交易日', missing_kline_t: '缺T日K',
     missing_kline_t1: '缺T+1K', limit_up_locked_t: 'T日一字涨停买不进',
@@ -162,6 +163,42 @@ const excludedText = computed(() => {
           <button class="ghost" @click="emit('close')">关闭</button>
         </div>
       </div>
+
+      <details class="av-guide" open>
+        <summary>功能说明</summary>
+        <div class="av-guide-body">
+          <p>
+            <b>做什么</b>：取历史每个交易日的 9:25 集合竞价快照，用与实时页面同一套 AQS v2 模型打分，
+            检验「评分越高、后续收益是否越好」。收益口径为 <b>T 日收盘价买入 → T+1 日收盘价卖出</b>，
+            严格 T+1，并扣除与实盘策略一致的佣金、印花税、过户费与滑点。
+          </p>
+          <p>
+            <b>样本池</b>：只处理<b>最近 30 个自然日内有涨停</b>的股票（以涨停池最新日期为终点、剔除北交所），
+            其余股票不读日 K、不参与评分与收益统计；同板、行业、相对强度等截面基准也只在样本池内计算。
+          </p>
+          <ul>
+            <li><b>每日 IC 均值（Spearman）</b>：每个交易日横截面上「AQS 分数」与「次日净收益」的秩相关系数取平均；
+              正值表示高分对应高收益，接近 0 表示无区分度。</li>
+            <li><b>IC 为正的交易日占比</b>：看方向是否稳定，越高说明越不依赖个别交易日。</li>
+            <li><b>十分位</b>：同一天内按 AQS 分数排 10 组（10 最强、1 最弱），观察平均/中位净收益、胜率与
+              MFE/MAE 是否随分位单调变化。</li>
+            <li><b>AQS 候选</b>：可排名、可交易且未一致过热的子集，与全体样本对比看是否跑赢。</li>
+            <li><b>MFE / MAE</b>：T+1 日内相对入场价的最大有利 / 最大不利波动（%），衡量盘中持有过程。</li>
+          </ul>
+          <p>
+            <b>剔除项</b>：不可交易 / 覆盖不足、T 日一字涨停买不进、T+1 一字跌停卖不出、缺 T/T+1 日线、价格异常；
+            各剔除数量在「区间」一行逐项列出。
+          </p>
+          <p>
+            <b>更新方式</b>：结果由后台预计算并持久化，打开弹窗只读结果、不现场重算；每日采集或收盘日更后数据变化会自动重算，
+            有写入权限也可点右上角「强制重算」。
+          </p>
+          <p>
+            <b>边界</b>：历史快照天数有限，样本偏少时只适合方向性检查，不能据此调参；评分是「机会质量分」而非上涨概率，
+            不构成收益承诺；模型权重为第一版研究假设，未用验证结果反拟合。
+          </p>
+        </div>
+      </details>
 
       <div v-if="loading && !data" class="empty"><span class="spin" />加载历史验证…</div>
       <div v-else-if="err && !data" class="empty">{{ err }}</div>
@@ -203,6 +240,11 @@ const excludedText = computed(() => {
             区间：{{ fmtDate(data.from) }} ~ {{ fmtDate(data.to) }}（{{ data.days }} 天 /
             {{ data.samples }} 条，快照 {{ data.snapshots_total }} 行）；
             {{ excludedText || '无剔除记录' }}。
+          </p>
+          <p v-if="data.universe" class="muted av-method">
+            样本池：{{ data.universe.rule }}（{{ data.universe.codes }} 只；涨停池最新
+            {{ fmtDate(data.universe.latest_limit_up_date) }}，窗口自
+            {{ fmtDate(data.universe.window_start) }}）。
           </p>
 
           <div class="av-kpis">
@@ -297,6 +339,21 @@ const excludedText = computed(() => {
   border: 1px solid #d29922; border-radius: 8px; color: #d29922;
 }
 .av-method { font-size: 12px; line-height: 1.6; margin: 0 0 6px; }
+.av-guide {
+  margin: 0 0 12px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 10px;
+  font-size: 12px; line-height: 1.7;
+  background: color-mix(in srgb, var(--border) 12%, transparent);
+}
+.av-guide summary {
+  cursor: pointer; font-weight: 600; user-select: none;
+  color: var(--text);
+}
+.av-guide-body { margin-top: 8px; color: var(--text-dim); }
+.av-guide-body p { margin: 0 0 6px; }
+.av-guide-body ul { margin: 0 0 6px; padding-left: 18px; }
+.av-guide-body li { margin: 0 0 3px; }
+.av-guide-body b { color: var(--text); font-weight: 600; }
 .av-kpis {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 10px; margin: 12px 0;

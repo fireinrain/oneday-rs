@@ -96,3 +96,12 @@
 - 调度：采集成功/日更 done/300s 巡检触发后台验证；新增第 10 个调度循环（`auction_validation_loop`）。
 - 前端：同步 `web/vite-app/src/api/index.ts` 与 `src/components/AuctionValidationModal.vue`，同步最新 `dist`（含后台预计算轮询/强制重算 UI）。
 - 测试：`cargo test auction` 26 个通过（新增白名单投影/裁剪排序截断/持久化读取与 stale 签名/小样本计算过滤北交所与进度/后台任务单飞 fresh cooldown/HTTP 契约 401、detail 422、force 422、ready/job/recompute 流程）；`cargo test` 全量见提交记录。
+
+## 2026-12-29 对齐 Python `ab999772`/`56c057d1`（历史验证样本池）
+- 新增 `store::recent_limit_up_codes(days=30)`：以 `limit_up_pool` 最新日期为终点，取最近 30 个自然日（含首尾）出现过的涨停代码，去重升序并过滤北交所/空值。
+- `VALIDATION_VERSION` 升至 3；数据签名追加 `zt30:<latest>:<codes>`，旧 v2 持久化缓存自动失效重算。
+- `compute_validation` 先构建 `universe`（`rule/lookback_days/latest_limit_up_date/window_start/codes`），只对样本池代码批量取日 K、行业映射与历史快照（`prev_map`/5 日均量同样只统计样本池）；逐日全量快照行计入 `snapshots_total`，非样本行计入 `excluded.not_recent_zt`；无样本池时跳过计算并返回 `dates` 与空壳 `universe`。
+- `validation_method` 追加样本池说明；`aqs.rs::validation_summary` 第 3 条说明改为与源一致的「按 T 日收盘价入场（T 日一字涨停视为买不进）…」。
+- 前端同步 `AuctionValidationModal.vue` 样本池说明/剔除项/指南与 `api/index.ts` `universe` 类型并重建 `dist`。
+- 测试：`auction::validation` 7 项通过（新增 30 自然日窗口含首尾/空池、非近 30 日涨停股不参与评分与 `not_recent_zt` 计数、v3 缓存/旧版失效与后台任务断言）。
+

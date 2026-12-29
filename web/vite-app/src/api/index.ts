@@ -1340,6 +1340,14 @@ export interface AuctionValidationResult {
   used_dates: string[]
   snapshots_total: number
   excluded: Record<string, number>
+  /** 样本池说明：历史验证只处理最近 30 个自然日内有涨停的股票 */
+  universe?: {
+    rule: string
+    lookback_days: number
+    latest_limit_up_date: string | null
+    window_start: string | null
+    codes: number
+  }
   days: number
   samples: number
   from: string | null
