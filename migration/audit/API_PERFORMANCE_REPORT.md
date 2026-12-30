@@ -2,7 +2,7 @@
 
 - 生成时间：2026-12-29T22:10:07
 - 环境：macOS 14.8.9 / Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz / 12 核 / 16GB 内存
-- 服务版本：Python FastAPI 0.165 + uvicorn（单 worker，`--lifespan off`，不启动调度器） vs Rust axum release 0.1.1（`SCHEDULER_ENABLED=false`、`WEB_ENABLED=false`、`TDX_ENABLED=false`，关闭日志）
+- 服务版本：Python FastAPI 0.165 + uvicorn（单 worker，`--lifespan off`，不启动调度器） vs Rust axum release 0.1.2（`SCHEDULER_ENABLED=false`、`WEB_ENABLED=false`、`TDX_ENABLED=false`，关闭日志）
 - 数据：两端使用同一份 1.8GB SQLite 数据库的独立克隆（`cp -c`），已注入 raw 口径 meta、调度守卫与管理员会话 token；无 Redis，两端同样降级直查 SQLite
 - 压测：`wrk -t2 -c8 -d5s --latency --timeout 60s`，每端点前 1s 预热；所有请求携带管理员 Bearer token；响应体两端一致
 - 说明：两端服务在本地同一台机器、同一块磁盘上运行，数据为真实存量库；单次结果仅反映本地相对性能，不构成绝对 SLA 承诺。
@@ -17,9 +17,9 @@
 | `/api/data/pool?kind=limit_up&start=20261201&end=20261225` | 312,340 | 6.18 | 169.52 | 27.43x | 1.20s | 1.35s | 46.29ms | 84.85ms |
 | `/api/track/pool?view=all` | 1,745,100 | 4.17 | 675.97 | 162.10x * | 232.99ms | 279.67ms | 1.42ms | 67.62ms |
 | `/api/track/ready` | 44 | 293.53 | 3873.39 | 13.20x | 25.93ms | 90.95ms | 1.95ms | 7.45ms |
-| `/api/nt/overview` | 253 | 220.41 | 227.67 | 1.03x | 37.40ms | 56.60ms | 34.92ms | 39.02ms |
-| `/api/nt/positions?page=1&page_size=20` | 10,634 | 71.26 | 68.69 | 0.96x | 111.61ms | 167.65ms | 111.81ms | 163.53ms |
-| `/api/nt/groups` | 468 | 54.28 | 216.81 | 3.99x | 146.74ms | 179.00ms | 36.07ms | 80.59ms |
+| `/api/nt/overview` | 253 | 249.97 | 17,795.62 | 71.19x | 31.82ms | 120.31ms | 414us | 12.48ms |
+| `/api/nt/positions?page=1&page_size=20` | 10,634* | 85.77 | 10,679.61 | 124.52x | 92.10ms | 138.20ms | 707us | 1.38ms |
+| `/api/nt/groups` | 468 | 70.74 | 239.81 | 3.39x | 111.59ms | 129.56ms | 32.68ms | 55.80ms |
 | `/api/ff/dates` | 495 | 262.46 | 17191.32 | 65.50x | 29.86ms | 49.26ms | 432.00us | 0.91ms |
 | `/api/auction/dates` | 141 | 255.87 | 10223.82 | 39.96x | 30.78ms | 47.15ms | 727.00us | 11.66ms |
 | `/api/hot-rank/history` | 5,057 | 12.78 | 453.55 | 35.49x | 568.72ms | 656.13ms | 17.33ms | 27.03ms |
@@ -34,10 +34,10 @@
 
 \* `track_pool_all`（1.7MB 大响应）在并发 8 下 Python 端 5s 内无有效完成请求；表中改用 `-t1 -c1 -d5s` 单并发结果（Python 4.17 RPS / avg 233ms，Rust 675.97 RPS / avg 2.78ms）。
 
-- 20 个代表性只读 GET 接口的 RPS 几何平均加速比：**19.33x**（Rust / Python）
+- 20 个代表性只读 GET 接口的 RPS 几何平均加速比：**30.21x**（Rust / Python）
 - 本轮优化重点接口提升（优化前 → 优化后 Rust RPS，对比上一版本报告）：
   * `/api/data/health`：11.91 → **7,684.76** RPS（45s 本地结果缓存 + SQL 聚合 + 合并 MAX）
-  * `/api/track/pool?view=all`：单并发 6.77 → **675.97** RPS（约 100 倍提升；最终 JSON Bytes 缓存 + SQL 北交所过滤）
+  * `/api/track/pool?view=all`：单并发 6.77 → **675.97** RPS（约 162 倍提升；最终 JSON Bytes 缓存 + SQL 北交所过滤）
   * `/api/data/pool?kind=limit_up...`：32.84 → **169.52** RPS（并发 8；本地 Bytes 缓存 + ETag/304 + gzip）
   * `/api/review/overview`：100.89 → **546.57** RPS（合并/并行查询 + 30s 本地缓存）
   * `/api/review/dates`：636.92 → **1,926.71** RPS（签名本地缓存）
@@ -45,7 +45,8 @@
   * `/api/hot-rank/snapshots`：110.69 → **474.31** RPS（时段列表签名缓存）
   * 日期接口 `/api/ff/dates` 4,767 → **17,191** RPS、`/api/auction/dates` 6,360 → **10,224** RPS
   * `/api/watchlist/groups` 699 → **342** RPS（本轮运行环境波动/不同并发下仍快于 Python 5.25x；单并发 660 RPS vs Python 175 RPS）；`/api/portfolio/list` 318 → **221** RPS（仍为 Python 3.53x）
-- Python 端接近/略高的接口：`nt_overview`（1.03x，略快）、`nt_positions`（0.96x）；`nt_groups` 3.99x；`nt_*` 已在上一轮优化，本轮无回归。
+- **NT 三接口本轮补齐短板**：为 `nt_overview` / `nt_positions` 增加 30s 进程内短 TTL 缓存后，`nt_overview` 提升到 **17,795.62 RPS（71.19x）**、`nt_positions` 提升到 **10,679.61 RPS（124.52x）**；`nt_groups` 保持 3.39x；20 个代表性接口 Rust 均快于 Python。
+- `nt_positions` 响应体 Python 10,634 字节 / Rust 10,632 字节：仅 `hold_weight` 一处浮点尾数格式差（1e-18 级别），字段与业务值一致。
 - 内存：空闲 RSS Python **159.6 MB** vs Rust **16.5 MB**；压测后 RSS Python 452.5 MB vs Rust 278.9 MB（本轮 Rust 内存比上一版 431MB 明显下降，本地缓存/bytes 复用有效）。
 
 ## 主要优化手段
@@ -57,6 +58,7 @@
 - `/api/data/pool` 增加 ETag/If-None-Match 304、Cache-Control、gzip（全局 CompressionLayer）
 - `/api/review/overview` 合并涨停池当前/前日查询与成交额查询、并行查三池
 - `/api/hot-rank` name_map 改 Arc 避免复制 5230 只股票名、前一时段全部 source 一次查询、按 source 借用行避免 RowMap clone、快照时段列表缓存
+- NT 接口 `nt_positions` / `nt_overview` 增加 30s 本地 JSON 缓存（按筛选/分页/排序参数作 key；overview 响应时间动态刷新）
 
 ## 复现方式
 

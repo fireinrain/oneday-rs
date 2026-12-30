@@ -13,6 +13,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::db::{self, DbVal};
 use crate::error::{AppError, AppResult};
 use crate::extract::ApiQuery;
 use crate::response::success;
@@ -490,21 +491,61 @@ async fn expected_dates(state: &AppState, lookback: usize) -> Vec<String> {
         .collect()
 }
 
-async fn missing_days(state: &AppState, present: &HashSet<String>) -> Vec<Value> {
+fn missing_day_entry(d: &str) -> Value {
     use chrono::Datelike;
+    let wd = chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
+        .map(|x| x.weekday().num_days_from_monday() as usize)
+        .unwrap_or(0);
+    json!({
+        "date": d,
+        "weekday": format!("周{}", WEEKDAY_CN[wd]),
+        "dir": format!("stock-report/{}/{}/{}/", &d[..4], &d[5..7], &d[8..10]),
+    })
+}
+
+async fn missing_days(state: &AppState, present: &HashSet<String>) -> Vec<Value> {
     let mut out = Vec::new();
     for d in expected_dates(state, MISSING_LOOKBACK).await {
         if present.contains(&d) {
             continue;
         }
-        let wd = chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d")
-            .map(|x| x.weekday().num_days_from_monday() as usize)
-            .unwrap_or(0);
-        out.push(json!({
-            "date": d,
-            "weekday": format!("周{}", WEEKDAY_CN[wd]),
-            "dir": format!("stock-report/{}/{}/{}/", &d[..4], &d[5..7], &d[8..10]),
-        }));
+        out.push(missing_day_entry(&d));
+    }
+    out
+}
+
+/// 指定交易日区间内应有报告的交易日（升序），`start_ymd` / `end_ymd` 为 YYYYMMDD。
+async fn calendar_open_dates(state: &AppState, start_ymd: &str, end_ymd: &str) -> Vec<String> {
+    use chrono::Datelike;
+    let rows = db::fetch_all(
+        &state.db,
+        "SELECT cal_date FROM trade_calendar WHERE is_open = 1 \
+         AND cal_date >= ? AND cal_date <= ? ORDER BY cal_date",
+        &[DbVal::text(start_ymd), DbVal::text(end_ymd)],
+    )
+    .await
+    .unwrap_or_default();
+    let mut out: Vec<String> = rows
+        .into_iter()
+        .filter_map(|r| {
+            let d = r.get("cal_date").and_then(Value::as_str)?;
+            if d.len() == 8 {
+                Some(format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..]))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        let parse = |x: &str| chrono::NaiveDate::parse_from_str(x, "%Y%m%d").ok();
+        if let (Some(mut d), Some(end)) = (parse(start_ymd), parse(end_ymd)) {
+            while d <= end {
+                if d.weekday().num_days_from_monday() < 5 {
+                    out.push(d.format("%Y-%m-%d").to_string());
+                }
+                d += chrono::Duration::days(1);
+            }
+        }
     }
     out
 }
@@ -558,7 +599,70 @@ async fn report_days(State(state): State<AppState>, user: AuthUser) -> AppResult
         .iter()
         .filter_map(|d| d["date"].as_str().map(str::to_string))
         .collect();
-    let missing = missing_days(&state, &present).await;
+    let mut present_kinds: HashMap<String, HashSet<String>> = HashMap::new();
+    for r in &rows {
+        present_kinds
+            .entry(r.date.clone())
+            .or_default()
+            .insert(r.kind.clone());
+    }
+    let mut missing = missing_days(&state, &present).await;
+    let mut incomplete: Vec<Value> = Vec::new();
+    let mut completeness = json!({
+        "start": Value::Null, "end": Value::Null,
+        "expected_days": 0, "covered_days": 0,
+        "missing_days": 0, "incomplete_days": 0, "complete_days": 0,
+    });
+    if let Some(earliest) = rows.iter().map(|r| r.date.as_str()).min() {
+        if let Some(end) = expected_dates(&state, 1).await.into_iter().next() {
+            let start = format!("{}-{}-01", &earliest[..4], &earliest[5..7]);
+            let expected =
+                calendar_open_dates(&state, &start.replace('-', ""), &end.replace('-', "")).await;
+            missing = expected
+                .iter()
+                .rev()
+                .filter(|d| !present.contains(*d))
+                .map(|d| missing_day_entry(d))
+                .collect();
+            let mut covered = 0usize;
+            let mut complete = 0usize;
+            for d in expected.iter().rev() {
+                if !present.contains(d) {
+                    continue;
+                }
+                covered += 1;
+                let have = present_kinds.get(d);
+                let missing_kinds: Vec<Value> = KINDS
+                    .iter()
+                    .filter(|(_, _, kind, _)| !have.map(|s| s.contains(*kind)).unwrap_or(false))
+                    .map(|(_, label, kind, _)| json!({"kind": kind, "label": label}))
+                    .collect();
+                if missing_kinds.is_empty() {
+                    complete += 1;
+                } else {
+                    use chrono::Datelike;
+                    let wd = chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                        .map(|x| x.weekday().num_days_from_monday() as usize)
+                        .unwrap_or(0);
+                    incomplete.push(json!({
+                        "date": d,
+                        "weekday": format!("周{}", WEEKDAY_CN[wd]),
+                        "dir": format!("stock-report/{}/{}/{}/", &d[..4], &d[5..7], &d[8..10]),
+                        "missing_kinds": missing_kinds,
+                    }));
+                }
+            }
+            completeness = json!({
+                "start": start,
+                "end": end,
+                "expected_days": expected.len(),
+                "covered_days": covered,
+                "missing_days": missing.len(),
+                "incomplete_days": incomplete.len(),
+                "complete_days": complete,
+            });
+        }
+    }
     let latest = items
         .first()
         .and_then(|d| d["date"].as_str().map(str::to_string));
@@ -569,6 +673,8 @@ async fn report_days(State(state): State<AppState>, user: AuthUser) -> AppResult
         "latest": latest,
         "source": source,
         "missing": missing,
+        "incomplete": incomplete,
+        "completeness": completeness,
     })))
 }
 
@@ -830,5 +936,15 @@ mod tests {
         let s = "中文abc";
         assert_eq!(char_slice(s, 1, 3), "文a");
         assert_eq!(char_slice(s, 0, 100), s);
+    }
+    #[test]
+    fn missing_day_entry_formats_date_weekday_and_dir() {
+        let a = missing_day_entry("2026-09-01");
+        assert_eq!(a["date"], "2026-09-01");
+        assert_eq!(a["weekday"], "周二");
+        assert_eq!(a["dir"], "stock-report/2026/09/01/");
+        let b = missing_day_entry("2026-12-30");
+        assert_eq!(b["weekday"], "周三");
+        assert_eq!(b["dir"], "stock-report/2026/12/30/");
     }
 }

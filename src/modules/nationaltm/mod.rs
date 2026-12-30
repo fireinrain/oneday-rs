@@ -377,7 +377,7 @@ async fn history_costs(
     })))
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 struct PositionsQuery {
     #[serde(default)]
     group: String,
@@ -487,6 +487,29 @@ async fn attach_ann_dates(pool: &sqlx::AnyPool, items: &mut [RowMap]) {
 }
 
 async fn positions(
+    State(state): State<AppState>,
+    crate::extract::ApiQuery(q): crate::extract::ApiQuery<PositionsQuery>,
+) -> AppResult<Json<Value>> {
+    let key_src = json!({
+        "group": q.group, "status": q.status, "search": q.search,
+        "page": q.page, "page_size": q.page_size,
+        "sort_by": q.sort_by, "sort_dir": q.sort_dir,
+        "confidence": q.confidence, "holder": q.holder,
+    });
+    let key = format!("nt:positions:{:x}", md5::compute(key_src.to_string()));
+    let st = state.clone();
+    let q2 = q.clone();
+    let env = state
+        .cache
+        .local_json(&key, 30, move || async move {
+            let Json(v) = positions_inner(State(st), crate::extract::ApiQuery(q2)).await?;
+            Ok(v)
+        })
+        .await?;
+    Ok(Json(env))
+}
+
+async fn positions_inner(
     State(state): State<AppState>,
     crate::extract::ApiQuery(q): crate::extract::ApiQuery<PositionsQuery>,
 ) -> AppResult<Json<Value>> {
@@ -896,7 +919,7 @@ async fn rank(
     Ok(success(json!({"ranks": rows})))
 }
 
-#[derive(Debug, serde::Deserialize, Default)]
+#[derive(Debug, Clone, serde::Deserialize, Default)]
 struct OverviewQuery {
     #[serde(default)]
     group: String,
@@ -938,6 +961,40 @@ fn empty_overview() -> Value {
 }
 
 async fn overview(
+    State(state): State<AppState>,
+    crate::extract::ApiQuery(q): crate::extract::ApiQuery<OverviewQuery>,
+) -> AppResult<Json<Value>> {
+    let key_src = json!({
+        "group": q.group, "status": q.status,
+        "confidence": q.confidence, "holder": q.holder,
+    });
+    let key = format!("nt:overview:{:x}", md5::compute(key_src.to_string()));
+    let st = state.clone();
+    let q2 = q.clone();
+    let mut env = state
+        .cache
+        .local_json(&key, 30, move || async move {
+            let Json(v) = overview_inner(State(st), crate::extract::ApiQuery(q2)).await?;
+            Ok(v)
+        })
+        .await?;
+    if env
+        .get("data")
+        .and_then(|d| d.get("update_time"))
+        .and_then(Value::as_str)
+        != Some("未知")
+    {
+        if let Some(data) = env.get_mut("data").and_then(Value::as_object_mut) {
+            data.insert(
+                "update_time".into(),
+                Value::from(crate::time::now_cn().format("%m月%d日 %H:%M").to_string()),
+            );
+        }
+    }
+    Ok(Json(env))
+}
+
+async fn overview_inner(
     State(state): State<AppState>,
     crate::extract::ApiQuery(q): crate::extract::ApiQuery<OverviewQuery>,
 ) -> AppResult<Json<Value>> {

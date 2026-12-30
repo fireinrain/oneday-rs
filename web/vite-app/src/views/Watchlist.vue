@@ -486,7 +486,7 @@ async function removeFromGroup(gid: number, wid: number) {
 
 // 自选行情：盘中 5s、午休 30s、收盘停止；页面隐藏暂停。
 // 预警判定已经搬到服务端，这里只负责把最新价格画到屏幕上。
-useMarketPoll(loadQuotes, { open: 5000, lunch: 30000, closed: null })
+useMarketPoll(loadQuotes, { open: 5000, lunch: 30000, closed: null, immediate: false })
 
 async function removeWatchlist(wid: number) {
   wlOpErr.value = ''

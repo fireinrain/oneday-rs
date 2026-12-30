@@ -50,6 +50,24 @@ let listenersAttached = false
 let generation = 0
 let lastFetchAt = 0
 let fetchInFlight = false
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearRetry() {
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
+}
+
+function scheduleRetry() {
+  clearRetry()
+  if (!started || document.hidden) return
+  retryTimer = setTimeout(() => {
+    retryTimer = null
+    if (!started || document.hidden) return
+    void refreshTradingDay(true)
+  }, REFRESH_MIN_MS)
+}
 
 function applyPhase() {
   const { date, hm } = cnNowParts()
@@ -71,11 +89,15 @@ async function refreshTradingDay(force = false): Promise<void> {
       isTradingDay.value = data.is_trading_day
     }
     lastFetchAt = Date.now()
+    clearRetry()
   } catch {
-    // 网络失败保留旧状态；下次可见/聚焦/跨日再试，不做固定高频重试。
+    // 网络失败保留旧状态，并按 60s 节流重试（不可一直卡在 closed）。
+    if (gen === generation) scheduleRetry()
   } finally {
-    fetchInFlight = false
-    if (gen === generation) applyPhase()
+    if (gen === generation) {
+      fetchInFlight = false
+      applyPhase()
+    }
   }
 }
 
@@ -107,6 +129,7 @@ function onVisibility() {
   if (!started) return
   if (document.hidden) {
     stopTimer()
+    clearRetry()
     return
   }
   startTimer()
@@ -151,6 +174,7 @@ export function stopMarketClock(): void {
   started = false
   generation += 1
   stopTimer()
+  clearRetry()
   detachListeners()
   fetchInFlight = false
   lastFetchAt = 0

@@ -22,7 +22,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { marked } from 'marked'
-import { api, type ReportContent, type ReportDay, type ReportFile, type ReportMissingDay, type ReportSearchHit } from '../api'
+import { api, type ReportCompleteness, type ReportContent, type ReportDay, type ReportFile, type ReportIncompleteDay, type ReportMissingDay, type ReportSearchHit } from '../api'
 
 marked.setOptions({ gfm: true, breaks: false })
 
@@ -35,6 +35,8 @@ const listLoading = ref(false)
 const listErr = ref('')
 // 缺报提示：复盘是人工写的，漏一天页面只是「跳过了那天」，看不出来
 const missing = ref<ReportMissingDay[]>([])
+const incomplete = ref<ReportIncompleteDay[]>([])
+const completeness = ref<ReportCompleteness | null>(null)
 
 const activeDate = ref('')
 const reports = ref<ReportFile[]>([])
@@ -440,6 +442,8 @@ async function loadDays() {
     days.value = r.days
     totalReports.value = r.total_reports
     missing.value = r.missing || []
+    incomplete.value = r.incomplete || []
+    completeness.value = r.completeness || null
     const wantDate = typeof route.query.date === 'string' ? route.query.date : ''
     const wantName = typeof route.query.name === 'string' ? route.query.name : ''
     if (wantDate && r.days.some((d) => d.date === wantDate)) {
@@ -632,21 +636,32 @@ onUnmounted(() => {
     <h1 class="page-title">每日报告</h1>
     <div class="page-sub">收盘复盘归档 · 涨停情绪 / 5% 强标 / 龙头战法</div>
 
-    <div v-if="missing.length" class="miss-banner">
+    <div v-if="missing.length || incomplete.length || completeness" class="miss-banner">
       <span class="miss-icon">⚠</span>
       <div class="miss-body">
-        <b>有 {{ missing.length }} 个交易日没有复盘报告</b>
-        <div class="miss-days">
+        <b>
+          有 {{ missing.length }} 个交易日没有复盘报告<template v-if="incomplete.length">，{{ incomplete.length }} 个交易日报告不完整</template>
+        </b>
+        <div v-if="completeness" class="miss-hint">
+          历史完整度：{{ completeness.start }} ~ {{ completeness.end }}，应有 {{ completeness.expected_days }} 个交易日，
+          已覆盖 {{ completeness.covered_days }} 天（完整 {{ completeness.complete_days }} 天、残缺 {{ completeness.incomplete_days }} 天），
+          缺失 {{ completeness.missing_days }} 天。
+        </div>
+        <div v-if="missing.length" class="miss-days">
           <span v-for="m in missing" :key="m.date" class="miss-day" :title="m.dir">
             {{ m.date }} <span class="miss-wd">{{ m.weekday }}</span>
           </span>
         </div>
-        <div class="miss-hint">
+        <div v-if="incomplete.length" class="miss-days">
+          <span v-for="m in incomplete" :key="m.date" class="miss-day" :title="m.dir">
+            {{ m.date }} <span class="miss-wd">{{ m.weekday }} 缺{{ m.missing_kinds.map(k => k.label).join('/') }}</span>
+          </span>
+        </div>
+        <div v-if="missing.length" class="miss-hint">
           报告按 <code>{{ missing[0].dir }}</code> 归档，补齐后提交（或放到容器的 stock-report 目录）再刷新本页。
         </div>
       </div>
     </div>
-
     <div class="rep-layout">
       <!-- 左栏：日期 + 检索 -->
       <aside class="panel rail">

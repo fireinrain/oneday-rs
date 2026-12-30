@@ -135,7 +135,7 @@ async function loadQuotes() {
 
 // 观察池按日更落库，后端已缓存 5 分钟，5min 拉一次即可；现价盘中 5s/午休 30s/收盘停止。
 usePoll(loadPool, { interval: 300000, mode: 'timeout' })
-useMarketPoll(loadQuotes, { open: 5000, lunch: 30000, closed: null })
+useMarketPoll(loadQuotes, { open: 5000, lunch: 30000, closed: null, immediate: false })
 
 async function addToWatchlist(it: ZengZtItem) {
   await wl.toggle(it.code, it.name)

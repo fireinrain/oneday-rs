@@ -50,6 +50,11 @@ async fn main() {
     let config = Config::load();
     oneday_rs::logging::init(&config);
     verify_tz();
+    if config.uses_default_admin_password() {
+        tracing::warn!(
+            "安全警告：检测到管理员仍使用默认密码，生产环境请立即通过 ADMIN_PASSWORD 环境变量或 config.toml [admin].password 覆盖默认密码"
+        );
+    }
     tracing::info!("启动配置: {}", redacted_summary(&config));
 
     let state = match AppState::new(config).await {

@@ -1606,14 +1606,33 @@ export interface ReportMissingDay {
   dir: string
 }
 
+export interface ReportIncompleteDay {
+  date: string
+  weekday: string
+  dir: string
+  missing_kinds: { kind: string; label: string }[]
+}
+export interface ReportCompleteness {
+  start: string | null
+  end: string | null
+  expected_days: number
+  covered_days: number
+  missing_days: number
+  incomplete_days: number
+  complete_days: number
+}
 export interface ReportDays {
   days: ReportDay[]
   total_days: number
   total_reports: number
   latest: string | null
   source?: string
-  /** 本应有报告却没找到的交易日（新→旧），为空表示不缺 */
+  /** 历史范围内本应有报告却没找到的交易日（新→旧），为空表示不缺 */
   missing?: ReportMissingDay[]
+  /** 已有报告但缺少主报告类型的交易日 */
+  incomplete?: ReportIncompleteDay[]
+  /** 报告历史完整度统计（最早报告月份起至最近应报告日） */
+  completeness?: ReportCompleteness
 }
 
 export interface ReportFile {

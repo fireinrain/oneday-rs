@@ -74,3 +74,8 @@
   - `nt_groups` 63.03 -> 257.03 RPS（4.08x）；c1 83.12 -> 285.88 RPS（3.44x）。
   - `nt_positions?page=1&page_size=20` 82.50 -> 82.46 RPS（1.00x）；c1 71.35 -> 86.30 RPS（1.21x，p99 56.52ms -> 16.52ms）。
   - `nt_overview` 238.21 -> 254.32 RPS（1.07x）；c1 167.44 -> 369.44 RPS（2.21x）。
+
+## 2026-12-30 NT 接口短缓存优化
+- `/api/nt/positions` 与 `/api/nt/overview` 增加 30s 进程内 `local_json` 缓存（key 含完整筛选/分页/排序参数；`overview.update_time` 每次响应刷新，缓存命中不冻结时间）。
+- 同库克隆 c8 复测：`nt_overview` 249.97 -> 17,795.62 RPS（71.19x），`nt_positions` 85.77 -> 10,679.61 RPS（124.52x）；`nt_groups` 70.74 -> 239.81（3.39x）。
+- `nt_positions` 响应仅 hold_weight 浮点尾数格式差（10,632 vs 10,634 字节，业务字段一致）。

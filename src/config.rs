@@ -369,6 +369,11 @@ impl Config {
         }
     }
 
+    /// 是否仍使用默认管理员密码（仅用于启动告警，不参与鉴权逻辑）。
+    pub fn uses_default_admin_password(&self) -> bool {
+        self.admin_password == "admin123"
+    }
+
     #[cfg(test)]
     pub fn for_test(data_dir: &Path, database_url: String) -> Self {
         let _ = fs::create_dir_all(data_dir);
@@ -557,4 +562,22 @@ fn mask_url(url: &str) -> String {
         }
     }
     url.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_default_admin_password() {
+        let dir =
+            std::env::temp_dir().join(format!("oneday-cfg-default-pw-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let url = format!("sqlite:///{}", dir.join("stock.db").display());
+        let mut cfg = Config::for_test(&dir, url);
+        assert!(cfg.uses_default_admin_password());
+        cfg.admin_password = "NewPass123!".into();
+        assert!(!cfg.uses_default_admin_password());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
