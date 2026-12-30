@@ -203,15 +203,15 @@ docker compose -f docker-compose-prod.yml up -d   # 生产：使用已发布镜�
 
 `.github/workflows/release.yml` 在推送 `v*` tag 时：
 
-1. 使用 Buildx 构建 **`linux/amd64`** 的 Alpine 镜像（内置 Redis + Nginx，构建时内嵌前端），推送到 `ghcr.io/fireinrain/oneday-rs`。
-2. 镜像 tag 为版本号、`major.minor` 与 `latest`。
+1. 使用 Buildx 构建 **`linux/amd64`** 的 Alpine 镜像（内置 Redis + Nginx，构建时内嵌前端），同时推送到 GitHub Container Registry（`ghcr.io/fireinrain/oneday-rs`）与 Docker Hub（`docker.io/<DOCKERHUB_USERNAME>/oneday-rs`）。推送 Docker Hub 需在仓库 Secrets 配置 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`。
+2. 两个仓库的镜像 tag 均为版本号、`major.minor` 与 `latest`。
 3. 不再打包/上传多平台二进制，也不再创建额外的 GitHub Release 产物。
 
 发布示例：
 
 ```bash
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.4
+git push origin v0.1.4
 ```
 
 ## 测试与检查
