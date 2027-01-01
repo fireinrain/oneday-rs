@@ -52,7 +52,7 @@ async fn query(
 
 async fn list_favorites(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
     user.require_perm("pick:run")?;
-    let rows = store::list_favorites(&state, user.0.id).await?;
+    let rows = store::list_favorites(&state).await?;
     let items: Vec<Value> = rows.iter().map(store::favorite_view).collect();
     Ok(success(json!({"items": items})))
 }
@@ -63,7 +63,7 @@ async fn add_favorite(
     ApiJson(body): ApiJson<Value>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("pick:run")?;
-    let v = service::add_favorite(&state, user.0.id, &body).await?;
+    let v = service::add_favorite(&state, &body).await?;
     Ok(success(v))
 }
 
@@ -76,7 +76,7 @@ async fn delete_favorite(
     if fid <= 0 {
         return Err(AppError::unprocessable("收藏 ID 无效"));
     }
-    let n = store::delete_favorite(&state, user.0.id, fid).await?;
+    let n = store::delete_favorite(&state, fid).await?;
     if n == 0 {
         return Err(AppError::not_found("收藏不存在或已被删除"));
     }
@@ -88,7 +88,7 @@ async fn list_subscriptions(
     user: AuthUser,
 ) -> AppResult<Json<Value>> {
     user.require_perm("pick:run")?;
-    let rows = store::list_subscriptions(&state, user.0.id).await?;
+    let rows = store::list_subscriptions(&state).await?;
     let items: Vec<Value> = rows.iter().map(store::subscription_view).collect();
     Ok(success(json!({"items": items})))
 }
@@ -99,7 +99,7 @@ async fn create_subscription(
     ApiJson(body): ApiJson<Value>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("pick:run")?;
-    let v = service::create_subscription(&state, user.0.id, &body).await?;
+    let v = service::create_subscription(&state, &body).await?;
     Ok(success(v))
 }
 
@@ -110,7 +110,7 @@ async fn update_subscription(
     ApiJson(body): ApiJson<Value>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("pick:run")?;
-    let v = service::update_subscription(&state, user.0.id, sid, &body).await?;
+    let v = service::update_subscription(&state, sid, &body).await?;
     Ok(success(v))
 }
 
@@ -123,12 +123,9 @@ async fn delete_subscription(
     if sid <= 0 {
         return Err(AppError::unprocessable("策略订阅 ID 无效"));
     }
-    let Some(row) = store::get_subscription(&state, sid).await? else {
+    let Some(_row) = store::get_subscription(&state, sid).await? else {
         return Err(AppError::not_found("策略订阅不存在或已被删除"));
     };
-    if row.get("user_id").and_then(Value::as_i64).unwrap_or(-1) != user.0.id {
-        return Err(AppError::not_found("策略订阅不存在或已被删除"));
-    }
     let n = store::delete_subscription(&state, sid).await?;
     if n == 0 {
         return Err(AppError::not_found("策略订阅不存在或已被删除"));
@@ -142,7 +139,7 @@ async fn run_subscription(
     ApiPath(sid): ApiPath<i64>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("pick:run")?;
-    let v = service::run_subscription(&state, user.0.id, sid).await?;
+    let v = service::run_subscription(&state, sid).await?;
     Ok(success(v))
 }
 
@@ -152,7 +149,7 @@ async fn subscription_detail(
     ApiPath(sid): ApiPath<i64>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("pick:run")?;
-    let v = service::subscription_detail(&state, user.0.id, sid).await?;
+    let v = service::subscription_detail(&state, sid).await?;
     Ok(success(v))
 }
 
@@ -162,6 +159,6 @@ async fn run_detail(
     ApiPath((sid, rid)): ApiPath<(i64, i64)>,
 ) -> AppResult<Json<Value>> {
     user.require_perm("pick:run")?;
-    let v = service::run_detail(&state, user.0.id, sid, rid).await?;
+    let v = service::run_detail(&state, sid, rid).await?;
     Ok(success(v))
 }

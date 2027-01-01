@@ -770,19 +770,16 @@ CREATE TABLE IF NOT EXISTS adj_factor (
 
 CREATE TABLE IF NOT EXISTS wencai_favorite (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id INTEGER NOT NULL DEFAULT 0,
 	question TEXT NOT NULL,
 	query_type VARCHAR(16) NOT NULL DEFAULT 'stock',
 	question_hash VARCHAR(64) NOT NULL,
 	note VARCHAR(200),
 	created_at VARCHAR(64) NOT NULL,
-	CONSTRAINT uq_wencai_favorite UNIQUE (user_id, question_hash)
+	CONSTRAINT uq_wencai_favorite UNIQUE (question_hash)
 );
-CREATE INDEX IF NOT EXISTS idx_wencai_favorite_user ON wencai_favorite(user_id);
 
 CREATE TABLE IF NOT EXISTS wencai_subscription (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id INTEGER NOT NULL DEFAULT 0,
 	name VARCHAR(120) NOT NULL DEFAULT '',
 	question TEXT NOT NULL,
 	query_type VARCHAR(16) NOT NULL DEFAULT 'stock',
@@ -794,7 +791,7 @@ CREATE TABLE IF NOT EXISTS wencai_subscription (
 	last_row_count INTEGER NOT NULL DEFAULT 0,
 	created_at VARCHAR(64) NOT NULL,
 	updated_at VARCHAR(64) NOT NULL,
-	CONSTRAINT uq_wencai_subscription UNIQUE (user_id, question_hash)
+	CONSTRAINT uq_wencai_subscription UNIQUE (question_hash)
 );
 CREATE INDEX IF NOT EXISTS idx_wencai_subscription_enabled ON wencai_subscription(enabled);
 

@@ -12,8 +12,8 @@ use super::store;
 use super::upstream;
 
 pub const MAX_QUESTION_RUNES: usize = 200;
-pub const MAX_FAVORITES_PER_USER: usize = 200;
-pub const MAX_SUBSCRIPTIONS_PER_USER: usize = 50;
+pub const MAX_FAVORITES: usize = 200;
+pub const MAX_SUBSCRIPTIONS: usize = 50;
 pub const MAX_SUBSCRIPTION_PICKS: i64 = 100;
 
 #[derive(Debug, Clone)]
@@ -423,14 +423,14 @@ pub async fn query(state: &AppState, body: &Value) -> AppResult<Value> {
 }
 
 // ------------------------------------------------------------ favorites
-pub async fn add_favorite(state: &AppState, user_id: i64, body: &Value) -> AppResult<Value> {
+pub async fn add_favorite(state: &AppState, body: &Value) -> AppResult<Value> {
     let req = normalize_request(body)?;
     let hash = question_hash(&req.question, &req.query_type);
-    if let Some(existing) = store::find_favorite(state, user_id, &hash).await? {
+    if let Some(existing) = store::find_favorite(state, &hash).await? {
         return Ok(store::favorite_view(&existing));
     }
-    let count = store::list_favorites(state, user_id).await?.len();
-    if count >= MAX_FAVORITES_PER_USER {
+    let count = store::list_favorites(state).await?.len();
+    if count >= MAX_FAVORITES {
         return Err(AppError::unprocessable(
             "收藏数量已达上限（200 条），请先清理部分收藏",
         ));
@@ -449,7 +449,6 @@ pub async fn add_favorite(state: &AppState, user_id: i64, body: &Value) -> AppRe
     }
     let row = store::add_favorite(
         state,
-        user_id,
         &req.question,
         &req.query_type,
         &hash,
@@ -516,34 +515,27 @@ async fn probe_subscription(state: &AppState, req: &NormalizedQuery) -> Result<S
     }
 }
 
-async fn owned_subscription(state: &AppState, user_id: i64, sid: i64) -> Result<RowMap, AppError> {
+async fn require_subscription(state: &AppState, sid: i64) -> Result<RowMap, AppError> {
     if sid <= 0 {
         return Err(AppError::unprocessable("策略订阅 ID 无效"));
     }
     let Some(row) = store::get_subscription(state, sid).await? else {
         return Err(AppError::not_found("策略订阅不存在或已被删除"));
     };
-    let uid = row.get("user_id").and_then(Value::as_i64).unwrap_or(-1);
-    if uid != user_id {
-        return Err(AppError::not_found("策略订阅不存在或已被删除"));
-    }
     Ok(row)
 }
 
-pub async fn create_subscription(state: &AppState, user_id: i64, body: &Value) -> AppResult<Value> {
+pub async fn create_subscription(state: &AppState, body: &Value) -> AppResult<Value> {
     let req = normalize_sub_query(body)?;
     let name = clean_subscription_name(body.get("name"), &req.question)?;
     let hash = question_hash(&req.question, &req.query_type);
-    if store::find_subscription_hash(state, user_id, &hash)
-        .await?
-        .is_some()
-    {
+    if store::find_subscription_hash(state, &hash).await?.is_some() {
         return Err(AppError::conflict(
-            "你已订阅过该问句，可在策略订阅列表中查看或暂停",
+            "该问句已存在策略订阅，可在策略订阅列表中查看或暂停",
         ));
     }
-    let count = store::list_subscriptions(state, user_id).await?.len();
-    if count >= MAX_SUBSCRIPTIONS_PER_USER {
+    let count = store::list_subscriptions(state).await?.len();
+    if count >= MAX_SUBSCRIPTIONS {
         return Err(AppError::unprocessable(
             "策略订阅数量已达上限（50 个），请先删除不用的订阅",
         ));
@@ -554,16 +546,9 @@ pub async fn create_subscription(state: &AppState, user_id: i64, body: &Value) -
         Some(Value::Null) => false,
         Some(v) => truthy(Some(v)),
     };
-    let row = store::create_subscription(
-        state,
-        user_id,
-        &name,
-        &req.question,
-        &req.query_type,
-        &hash,
-        enabled,
-    )
-    .await?;
+    let row =
+        store::create_subscription(state, &name, &req.question, &req.query_type, &hash, enabled)
+            .await?;
     let mut out = Map::new();
     out.insert("item".into(), store::subscription_view(&row));
     if !warning.is_empty() {
@@ -572,13 +557,8 @@ pub async fn create_subscription(state: &AppState, user_id: i64, body: &Value) -
     Ok(Value::Object(out))
 }
 
-pub async fn update_subscription(
-    state: &AppState,
-    user_id: i64,
-    sid: i64,
-    body: &Value,
-) -> AppResult<Value> {
-    let existing = owned_subscription(state, user_id, sid).await?;
+pub async fn update_subscription(state: &AppState, sid: i64, body: &Value) -> AppResult<Value> {
+    let existing = require_subscription(state, sid).await?;
     let obj = body.as_object();
     let has = |k: &str| obj.map(|m| m.contains_key(k)).unwrap_or(false);
     let mut new_q = existing
@@ -630,10 +610,10 @@ pub async fn update_subscription(
             .unwrap_or("");
     let mut warning = String::new();
     if changed {
-        if let Some(dup) = store::find_subscription_hash(state, user_id, &hash).await? {
+        if let Some(dup) = store::find_subscription_hash(state, &hash).await? {
             if dup.get("id").and_then(Value::as_i64).unwrap_or(0) != sid {
                 return Err(AppError::conflict(
-                    "你已订阅过该问句，可在策略订阅列表中查看或暂停",
+                    "该问句已存在策略订阅，可在策略订阅列表中查看或暂停",
                 ));
             }
         }
@@ -1068,15 +1048,15 @@ async fn execute_subscription(
     }
 }
 
-pub async fn run_subscription(state: &AppState, user_id: i64, sid: i64) -> AppResult<Value> {
-    let sub = owned_subscription(state, user_id, sid).await?;
+pub async fn run_subscription(state: &AppState, sid: i64) -> AppResult<Value> {
+    let sub = require_subscription(state, sid).await?;
     let trade_date = manual_trade_date(state).await?;
     let run = execute_subscription(state, &sub, &trade_date).await?;
     Ok(json!({"run": run}))
 }
 
-pub async fn subscription_detail(state: &AppState, user_id: i64, sid: i64) -> AppResult<Value> {
-    let sub = owned_subscription(state, user_id, sid).await?;
+pub async fn subscription_detail(state: &AppState, sid: i64) -> AppResult<Value> {
+    let sub = require_subscription(state, sid).await?;
     let runs = store::list_runs(state, sid, 60).await?;
     let run_ids: Vec<i64> = runs
         .iter()
@@ -1103,8 +1083,8 @@ pub async fn subscription_detail(state: &AppState, user_id: i64, sid: i64) -> Ap
     )
 }
 
-pub async fn run_detail(state: &AppState, user_id: i64, sid: i64, rid: i64) -> AppResult<Value> {
-    let _ = owned_subscription(state, user_id, sid).await?;
+pub async fn run_detail(state: &AppState, sid: i64, rid: i64) -> AppResult<Value> {
+    let _ = require_subscription(state, sid).await?;
     let Some(run) = store::get_run(state, sid, rid).await? else {
         return Err(AppError::not_found("运行记录不存在"));
     };

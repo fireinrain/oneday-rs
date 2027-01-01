@@ -66,67 +66,55 @@ pub fn run_view(r: &RowMap) -> Value {
     })
 }
 
-pub async fn list_favorites(state: &AppState, user_id: i64) -> AppResult<Vec<RowMap>> {
+pub async fn list_favorites(state: &AppState) -> AppResult<Vec<RowMap>> {
     db::fetch_all(
         &state.db,
-        "SELECT * FROM wencai_favorite WHERE user_id = ? ORDER BY id DESC",
-        &[DbVal::Int(user_id)],
+        "SELECT * FROM wencai_favorite ORDER BY id DESC",
+        &[],
     )
     .await
 }
 
-pub async fn find_favorite(
-    state: &AppState,
-    user_id: i64,
-    hash: &str,
-) -> AppResult<Option<RowMap>> {
+pub async fn find_favorite(state: &AppState, hash: &str) -> AppResult<Option<RowMap>> {
     db::fetch_one(
         &state.db,
-        "SELECT * FROM wencai_favorite WHERE user_id = ? AND question_hash = ?",
-        &[DbVal::Int(user_id), DbVal::text(hash)],
+        "SELECT * FROM wencai_favorite WHERE question_hash = ?",
+        &[DbVal::text(hash)],
     )
     .await
 }
 
 pub async fn add_favorite(
     state: &AppState,
-    user_id: i64,
     question: &str,
     query_type: &str,
     hash: &str,
     note: Option<&str>,
 ) -> AppResult<RowMap> {
     let mut row = RowMap::new();
-    row.insert("user_id".into(), json!(user_id));
     row.insert("question".into(), json!(question));
     row.insert("query_type".into(), json!(query_type));
     row.insert("question_hash".into(), json!(hash));
     row.insert("note".into(), note.map(|x| json!(x)).unwrap_or(Value::Null));
     row.insert("created_at".into(), json!(now_text()));
-    db::upsert_row(
-        &state.db,
-        "wencai_favorite",
-        &row,
-        &["user_id", "question_hash"],
-    )
-    .await?;
-    Ok(find_favorite(state, user_id, hash).await?.unwrap_or(row))
+    db::upsert_row(&state.db, "wencai_favorite", &row, &["question_hash"]).await?;
+    Ok(find_favorite(state, hash).await?.unwrap_or(row))
 }
 
-pub async fn delete_favorite(state: &AppState, user_id: i64, fid: i64) -> AppResult<u64> {
+pub async fn delete_favorite(state: &AppState, fid: i64) -> AppResult<u64> {
     db::execute(
         &state.db,
-        "DELETE FROM wencai_favorite WHERE id = ? AND user_id = ?",
-        &[DbVal::Int(fid), DbVal::Int(user_id)],
+        "DELETE FROM wencai_favorite WHERE id = ?",
+        &[DbVal::Int(fid)],
     )
     .await
 }
 
-pub async fn list_subscriptions(state: &AppState, user_id: i64) -> AppResult<Vec<RowMap>> {
+pub async fn list_subscriptions(state: &AppState) -> AppResult<Vec<RowMap>> {
     db::fetch_all(
         &state.db,
-        "SELECT * FROM wencai_subscription WHERE user_id = ? ORDER BY id DESC",
-        &[DbVal::Int(user_id)],
+        "SELECT * FROM wencai_subscription ORDER BY id DESC",
+        &[],
     )
     .await
 }
@@ -149,22 +137,17 @@ pub async fn get_subscription(state: &AppState, sid: i64) -> AppResult<Option<Ro
     .await
 }
 
-pub async fn find_subscription_hash(
-    state: &AppState,
-    user_id: i64,
-    hash: &str,
-) -> AppResult<Option<RowMap>> {
+pub async fn find_subscription_hash(state: &AppState, hash: &str) -> AppResult<Option<RowMap>> {
     db::fetch_one(
         &state.db,
-        "SELECT * FROM wencai_subscription WHERE user_id = ? AND question_hash = ?",
-        &[DbVal::Int(user_id), DbVal::text(hash)],
+        "SELECT * FROM wencai_subscription WHERE question_hash = ?",
+        &[DbVal::text(hash)],
     )
     .await
 }
 
 pub async fn create_subscription(
     state: &AppState,
-    user_id: i64,
     name: &str,
     question: &str,
     query_type: &str,
@@ -174,7 +157,6 @@ pub async fn create_subscription(
     let ts = now_text();
     let mut row = RowMap::new();
     for (k, v) in [
-        ("user_id", json!(user_id)),
         ("name", json!(name)),
         ("question", json!(question)),
         ("query_type", json!(query_type)),
@@ -185,16 +167,8 @@ pub async fn create_subscription(
     ] {
         row.insert(k.into(), v);
     }
-    db::upsert_row(
-        &state.db,
-        "wencai_subscription",
-        &row,
-        &["user_id", "question_hash"],
-    )
-    .await?;
-    Ok(find_subscription_hash(state, user_id, hash)
-        .await?
-        .unwrap_or(row))
+    db::upsert_row(&state.db, "wencai_subscription", &row, &["question_hash"]).await?;
+    Ok(find_subscription_hash(state, hash).await?.unwrap_or(row))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -478,5 +452,101 @@ pub fn row_f(v: Option<&Value>) -> Option<f64> {
         Some(Value::Number(x)) => x.as_f64(),
         Some(Value::String(x)) => x.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    async fn test_state(tag: &str) -> (std::path::PathBuf, AppState) {
+        let dir = std::env::temp_dir().join(format!(
+            "oneday-wencai-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let url = format!("sqlite://{}?mode=rwc", dir.join("test.db").display());
+        let cfg = Config::for_test(&dir, url);
+        let state = AppState::new(cfg).await.expect("test state");
+        (dir, state)
+    }
+
+    #[test]
+    fn migrations_use_global_wencai_schema_without_user_id_index() {
+        let sqlite = include_str!("../../../migrations/001_schema.sql");
+        let mysql = include_str!("../../../migrations/001_schema_mysql.sql");
+        let pg = include_str!("../../../migrations/001_schema_postgres.sql");
+        for s in [sqlite, mysql, pg] {
+            assert!(!s.contains("idx_wencai_favorite_user"));
+            assert!(!s.contains("(user_id, question_hash)"));
+            assert!(!s.contains("(\"user_id\", \"question_hash\")"));
+            assert!(!s.contains("(`user_id`, `question_hash`)"));
+        }
+        assert!(sqlite.contains("CONSTRAINT uq_wencai_favorite UNIQUE (question_hash)"));
+        assert!(sqlite.contains("CONSTRAINT uq_wencai_subscription UNIQUE (question_hash)"));
+        assert!(mysql.contains("UNIQUE KEY `uq_wencai_favorite` (`question_hash`)"));
+        assert!(mysql.contains("UNIQUE KEY `uq_wencai_subscription` (`question_hash`)"));
+        assert!(pg.contains("CONSTRAINT \"uq_wencai_favorite\" UNIQUE (\"question_hash\")"));
+        assert!(pg.contains("CONSTRAINT \"uq_wencai_subscription\" UNIQUE (\"question_hash\")"));
+    }
+
+    #[tokio::test]
+    async fn favorites_and_subscriptions_are_global_by_question_hash() {
+        let (dir, state) = test_state("global").await;
+        // wencai_favorite 表无 user_id 列，也无旧用户索引
+        let cols = db::fetch_all(&state.db, "PRAGMA table_info(wencai_favorite)", &[])
+            .await
+            .unwrap();
+        assert!(cols
+            .iter()
+            .all(|r| r.get("name") != Some(&json!("user_id"))));
+        let idxs = db::fetch_all(&state.db, "PRAGMA index_list(wencai_favorite)", &[])
+            .await
+            .unwrap();
+        assert!(idxs
+            .iter()
+            .all(|r| r.get("name") != Some(&json!("idx_wencai_favorite_user"))));
+
+        // 收藏按 question_hash 全局唯一：同 hash 再写只保留一条
+        let first = add_favorite(&state, "q1", "stock", "hash-fav", Some("note-a"))
+            .await
+            .unwrap();
+        let second = add_favorite(&state, "q1", "stock", "hash-fav", Some("note-b"))
+            .await
+            .unwrap();
+        assert_eq!(first["id"], second["id"]);
+        let favs = list_favorites(&state).await.unwrap();
+        assert_eq!(favs.len(), 1);
+        let fid = favs[0]["id"].as_i64().unwrap();
+        assert_eq!(delete_favorite(&state, fid).await.unwrap(), 1);
+        assert!(list_favorites(&state).await.unwrap().is_empty());
+
+        // 订阅同样全局按 question_hash 唯一
+        let s1 = create_subscription(&state, "n1", "q2", "stock", "hash-sub", true)
+            .await
+            .unwrap();
+        let s2 = create_subscription(&state, "n1", "q2", "stock", "hash-sub", false)
+            .await
+            .unwrap();
+        assert_eq!(s1["id"], s2["id"]);
+        let subs = list_subscriptions(&state).await.unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(
+            find_subscription_hash(&state, "hash-sub")
+                .await
+                .unwrap()
+                .unwrap()["id"],
+            s2["id"]
+        );
+        let sid = subs[0]["id"].as_i64().unwrap();
+        delete_subscription(&state, sid).await.unwrap();
+        assert!(list_subscriptions(&state).await.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

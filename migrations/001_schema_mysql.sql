@@ -777,19 +777,16 @@ CREATE TABLE IF NOT EXISTS `adj_factor` (
 
 CREATE TABLE IF NOT EXISTS `wencai_favorite` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
-  `user_id` BIGINT NOT NULL DEFAULT 0,
   `question` LONGTEXT NOT NULL,
   `query_type` VARCHAR(16) NOT NULL DEFAULT 'stock',
   `question_hash` VARCHAR(64) NOT NULL,
   `note` VARCHAR(200),
   `created_at` VARCHAR(64) NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_wencai_favorite` (`user_id`, `question_hash`),
-  KEY `idx_wencai_favorite_user` (`user_id`)
+  UNIQUE KEY `uq_wencai_favorite` (`question_hash`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS `wencai_subscription` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
-  `user_id` BIGINT NOT NULL DEFAULT 0,
   `name` VARCHAR(120) NOT NULL DEFAULT '',
   `question` LONGTEXT NOT NULL,
   `query_type` VARCHAR(16) NOT NULL DEFAULT 'stock',
@@ -802,7 +799,7 @@ CREATE TABLE IF NOT EXISTS `wencai_subscription` (
   `created_at` VARCHAR(64) NOT NULL,
   `updated_at` VARCHAR(64) NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_wencai_subscription` (`user_id`, `question_hash`),
+  UNIQUE KEY `uq_wencai_subscription` (`question_hash`),
   KEY `idx_wencai_subscription_enabled` (`enabled`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS `wencai_subscription_run` (
