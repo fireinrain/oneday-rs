@@ -210,8 +210,8 @@ docker compose -f docker-compose-prod.yml up -d   # 生产：使用已发布镜�
 发布示例：
 
 ```bash
-git tag v0.1.4
-git push origin v0.1.4
+git tag v0.1.5
+git push origin v0.1.5
 ```
 
 ## 测试与检查
